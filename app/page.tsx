@@ -1,252 +1,210 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import {
-  ShieldCheck,
-  AlertTriangle,
-  XCircle,
-  FileText,
-  Plus,
-  RefreshCw,
-  Car,
-  X,
-  WifiOff,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabase';
-
-type DocStatus = 'valid' | 'expiring' | 'expired';
 
 interface VehicleDoc {
   id: string;
+  user_id?: string;
   title: string;
   issuer: string;
-  expiryDate: string; // YYYY-MM-DD
-  fileUrl?: string;
-  fileName?: string;
-  fileType?: string;
-  storagePath?: string;
+  expiry_date: string;
+  file_url: string;
+  file_name?: string;
+  file_type?: string;
+  created_at?: string;
 }
 
-const DEFAULT_DOCS: VehicleDoc[] = [
-  {
-    id: 'default-1',
-    title: 'Vehicle License',
-    issuer: 'Lagos State (AutoReg)',
-    expiryDate: '2027-08-14',
-  },
-  {
-    id: 'default-2',
-    title: 'Third-Party Insurance',
-    issuer: 'NIID Verified',
-    expiryDate: '2027-01-10',
-  },
-  {
-    id: 'default-3',
-    title: 'Roadworthiness Certificate',
-    issuer: 'VIS Lagos',
-    expiryDate: '2026-11-20',
-  },
-];
+export default function AutoVaultPage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [authMessage, setAuthMessage] = useState('');
+  const [submittingAuth, setSubmittingAuth] = useState(false);
 
-function getDaysLeft(expiryDate: string, nowMs: number): number {
-  const today = new Date(nowMs);
-  today.setHours(0, 0, 0, 0);
-  const exp = new Date(`${expiryDate}T00:00:00`);
-  return Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-}
-
-function getStatus(expiryDate: string, nowMs: number): DocStatus {
-  const days = getDaysLeft(expiryDate, nowMs);
-  if (days < 0) return 'expired';
-  if (days <= 30) return 'expiring';
-  return 'valid';
-}
-
-function extractStoragePath(fileUrl?: string): string | undefined {
-  if (!fileUrl) return undefined;
-  const marker = '/object/public/vehicle-docs/';
-  const idx = fileUrl.indexOf(marker);
-  if (idx === -1) return undefined;
-  return decodeURIComponent(fileUrl.slice(idx + marker.length));
-}
-
-export default function Home() {
-  const [docs, setDocs] = useState<VehicleDoc[]>(DEFAULT_DOCS);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-  const [nowMs, setNowMs] = useState<number | null>(null);
+  const [docs, setDocs] = useState<VehicleDoc[]>([]);
+  const [loadingDocs, setLoadingDocs] = useState(false);
   const [checkpointMode, setCheckpointMode] = useState(false);
-  const [previewDoc, setPreviewDoc] = useState<VehicleDoc | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
   const [newIssuer, setNewIssuer] = useState('');
   const [newExpiry, setNewExpiry] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [toast, setToast] = useState('');
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(''), 3500);
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    const supabase = getSupabaseClient();
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setUser(data.session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+    });
+
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
-  const loadDocuments = useCallback(async () => {
-    setIsLoading(true);
+  const fetchDocs = async () => {
+    if (!user) return;
+    setLoadingDocs(true);
     try {
       const supabase = getSupabaseClient();
       const { data, error } = await supabase
         .from('documents')
         .select('*')
-        .order('created_at', { ascending: false });
+        .order('expiry_date', { ascending: true });
 
       if (error) throw error;
-
-      if (data && data.length > 0) {
-        const mapped: VehicleDoc[] = data.map((row: Record<string, any>) => ({
-          id: row.id,
-          title: row.title,
-          issuer: row.issuer || 'Uploaded Paper',
-          expiryDate: row.expiry_date,
-          fileUrl: row.file_url || undefined,
-          fileName: row.file_name || undefined,
-          fileType: row.file_type || undefined,
-          storagePath: extractStoragePath(row.file_url),
-        }));
-        setDocs(mapped);
-        try {
-          localStorage.setItem('autovault_docs_cache_v1', JSON.stringify(mapped));
-        } catch {
-          // Ignore cache errors
-        }
-      } else {
-        try {
-          const cached = localStorage.getItem('autovault_docs_cache_v1');
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setDocs(parsed);
-              return;
-            }
-          }
-        } catch {
-          // Ignore
-        }
-        setDocs(DEFAULT_DOCS);
-      }
-    } catch {
-      try {
-        const cached = localStorage.getItem('autovault_docs_cache_v1');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setDocs(parsed);
-            showToast('Offline mode: showing cached documents.');
-            return;
-          }
-        }
-      } catch {
-        // Ignore
-      }
-      showToast('Could not reach cloud sync. Showing defaults.');
+      setDocs(data ?? []);
+    } catch (err: any) {
+      showToast(err?.message || 'Could not load documents.');
     } finally {
-      setIsLoading(false);
+      setLoadingDocs(false);
     }
-  }, [showToast]);
-
-  useEffect(() => {
-    setNowMs(Date.now());
-    loadDocuments();
-  }, [loadDocuments]);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.size > 5 * 1024 * 1024) {
-      setFormError('File is too large. Please pick a photo or PDF under 5 MB.');
-      return;
-    }
-
-    setFormError(null);
-    setSelectedFile(file);
   };
 
-  const handleAddDocument = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim() || !newExpiry) {
-      setFormError('Please enter a document name and expiry date.');
-      return;
+  useEffect(() => {
+    if (user) {
+      fetchDocs();
+    } else {
+      setDocs([]);
     }
+  }, [user]);
 
-    setIsSaving(true);
-    setFormError(null);
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthMessage('');
+    setSubmittingAuth(true);
 
     try {
       const supabase = getSupabaseClient();
-      let uploadedUrl: string | null = null;
-      let uploadedName: string | null = null;
-      let uploadedType: string | null = null;
-      let storagePath: string | undefined;
+      if (authMode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({ email, password });
+        if (error) throw error;
+        if (!data.session) {
+          setAuthMessage('Account created! Check your email to confirm, then sign in.');
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+      }
+    } catch (err: any) {
+      setAuthError(err?.message || 'Authentication failed.');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    const supabase = getSupabaseClient();
+    await supabase.auth.signOut();
+    setDocs([]);
+    setCheckpointMode(false);
+  };
+
+  const extractStoragePath = (fileUrl: string) => {
+    if (!fileUrl) return '';
+    if (!fileUrl.startsWith('http')) return fileUrl;
+    const marker = '/vehicle-docs/';
+    const idx = fileUrl.indexOf(marker);
+    if (idx === -1) return '';
+    return decodeURIComponent(fileUrl.slice(idx + marker.length).split('?')[0]);
+  };
+
+  const handleViewPaper = async (doc: VehicleDoc) => {
+    try {
+      const path = extractStoragePath(doc.file_url);
+      if (!path) {
+        if (doc.file_url.startsWith('http')) {
+          window.open(doc.file_url, '_blank', 'noopener,noreferrer');
+        }
+        return;
+      }
+      const supabase = getSupabaseClient();
+      const { data, error } = await supabase.storage
+        .from('vehicle-docs')
+        .createSignedUrl(path, 300);
+
+      if (error) throw error;
+      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not open document file.');
+    }
+  };
+
+  const handleSaveDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setFormError('');
+
+    if (!newTitle.trim() || !newExpiry) {
+      setFormError('Document name and expiry date are required.');
+      return;
+    }
+
+    if (selectedFile && selectedFile.size > 5 * 1024 * 1024) {
+      setFormError('File must be 5 MB or smaller.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const supabase = getSupabaseClient();
+      let storedPath = '';
+      let fileName = '';
+      let fileType = '';
 
       if (selectedFile) {
-        const safeName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        storagePath = `${Date.now()}-${safeName}`;
+        const cleanName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        storedPath = `${user.id}/${Date.now()}-${cleanName}`;
+        fileName = selectedFile.name;
+        fileType = selectedFile.type;
 
         const { error: uploadError } = await supabase.storage
           .from('vehicle-docs')
-          .upload(storagePath, selectedFile, {
-            cacheControl: '3600',
-            upsert: false,
-          });
+          .upload(storedPath, selectedFile, { upsert: false });
 
         if (uploadError) throw uploadError;
-
-        const { data: publicUrlData } = supabase.storage
-          .from('vehicle-docs')
-          .getPublicUrl(storagePath);
-
-        uploadedUrl = publicUrlData.publicUrl;
-        uploadedName = selectedFile.name;
-        uploadedType = selectedFile.type || 'application/octet-stream';
       }
 
-      const { data: inserted, error: insertError } = await supabase
+      const { data: created, error: insertError } = await supabase
         .from('documents')
         .insert({
+          user_id: user.id,
           title: newTitle.trim(),
-          issuer: newIssuer.trim() || 'Uploaded Paper',
+          issuer: newIssuer.trim() || 'Unspecified',
           expiry_date: newExpiry,
-          file_url: uploadedUrl,
-          file_name: uploadedName,
-          file_type: uploadedType,
+          file_url: storedPath,
+          file_name: fileName,
+          file_type: fileType,
         })
         .select()
         .single();
 
       if (insertError) throw insertError;
 
-      const created: VehicleDoc = {
-        id: inserted.id,
-        title: inserted.title,
-        issuer: inserted.issuer || 'Uploaded Paper',
-        expiryDate: inserted.expiry_date,
-        fileUrl: inserted.file_url || undefined,
-        fileName: inserted.file_name || undefined,
-        fileType: inserted.file_type || undefined,
-        storagePath,
-      };
-
-      const nextDocs = [created, ...docs.filter((d) => !d.id.startsWith('default-'))];
-      setDocs(nextDocs);
-      try {
-        localStorage.setItem('autovault_docs_cache_v1', JSON.stringify(nextDocs));
-      } catch {
-        // Ignore
-      }
-
+      setDocs((prev) => [...prev, created]);
       setShowAddModal(false);
       setNewTitle('');
       setNewIssuer('');
@@ -254,392 +212,355 @@ export default function Home() {
       setSelectedFile(null);
       showToast(`${created.title} synced to cloud!`);
     } catch (err: any) {
-  const msg =
-    err?.message ||
-    err?.error_description ||
-    (typeof err === 'object' ? JSON.stringify(err) : String(err));
-  setFormError(msg || 'Failed to save document.');
+      const msg =
+        err?.message ||
+        err?.error_description ||
+        (typeof err === 'object' ? JSON.stringify(err) : String(err));
+      setFormError(msg || 'Failed to save document.');
     } finally {
-      setIsSaving(false);
+      setSaving(false);
     }
   };
 
   const handleDeleteDoc = async (doc: VehicleDoc) => {
+    if (!confirm(`Delete "${doc.title}"?`)) return;
     try {
-      if (!doc.id.startsWith('default-')) {
-        const supabase = getSupabaseClient();
-        const { error: dbError } = await supabase.from('documents').delete().eq('id', doc.id);
-        if (dbError) throw dbError;
+      const supabase = getSupabaseClient();
+      const { error: dbError } = await supabase
+        .from('documents')
+        .delete()
+        .eq('id', doc.id);
 
-        const pathToRemove = doc.storagePath || extractStoragePath(doc.fileUrl);
-        if (pathToRemove) {
-          await supabase.storage.from('vehicle-docs').remove([pathToRemove]);
-        }
+      if (dbError) throw dbError;
+
+      const path = extractStoragePath(doc.file_url);
+      if (path) {
+        await supabase.storage.from('vehicle-docs').remove([path]);
       }
 
-      const updated = docs.filter((d) => d.id !== doc.id);
-      setDocs(updated);
-      try {
-        localStorage.setItem('autovault_docs_cache_v1', JSON.stringify(updated));
-      } catch {
-        // Ignore
-      }
-
-      if (previewDoc?.id === doc.id) setPreviewDoc(null);
-      showToast(`Removed ${doc.title}.`);
-    } catch {
-      showToast(`Could not delete ${doc.title} from cloud.`);
+      setDocs((prev) => prev.filter((d) => d.id !== doc.id));
+      showToast(`${doc.title} removed.`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to delete document.');
     }
   };
 
-  const validCount =
-    nowMs === null ? 0 : docs.filter((d) => getStatus(d.expiryDate, nowMs) === 'valid').length;
-  const expiringCount =
-    nowMs === null ? 0 : docs.filter((d) => getStatus(d.expiryDate, nowMs) === 'expiring').length;
-  const expiredCount =
-    nowMs === null ? 0 : docs.filter((d) => getStatus(d.expiryDate, nowMs) === 'expired').length;
+  const getStatus = (expiryDate: string) => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const exp = new Date(expiryDate);
+    const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    if (diffDays < 0) return { label: 'Expired', days: diffDays, color: 'bg-red-100 text-red-700' };
+    if (diffDays <= 30) return { label: 'Expiring', days: diffDays, color: 'bg-amber-100 text-amber-700' };
+    return { label: 'Valid', days: diffDays, color: 'bg-emerald-100 text-emerald-700' };
+  };
+
+  const validCount = docs.filter((d) => getStatus(d.expiry_date).label === 'Valid').length;
+  const expiringCount = docs.filter((d) => getStatus(d.expiry_date).label === 'Expiring').length;
+  const expiredCount = docs.filter((d) => getStatus(d.expiry_date).label === 'Expired').length;
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600">
+        Loading AutoVault...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="w-full max-w-sm bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+          <div className="flex items-center gap-2 mb-6">
+            <div className="h-9 w-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+              ✓
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">AutoVault</h1>
+              <p className="text-xs text-slate-500">Private Vehicle Paper Vault</p>
+            </div>
+          </div>
+
+          <h2 className="text-base font-semibold text-slate-900 mb-4">
+            {authMode === 'signin' ? 'Sign in to your vault' : 'Create your account'}
+          </h2>
+
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {authError && <p className="text-xs text-red-600 font-medium">{authError}</p>}
+            {authMessage && <p className="text-xs text-emerald-700 font-medium">{authMessage}</p>}
+
+            <button
+              type="submit"
+              disabled={submittingAuth}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-2.5 rounded-xl text-sm transition"
+            >
+              {submittingAuth
+                ? 'Please wait...'
+                : authMode === 'signin'
+                ? 'Sign In'
+                : 'Create Account'}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode(authMode === 'signin' ? 'signup' : 'signin');
+              setAuthError('');
+              setAuthMessage('');
+            }}
+            className="w-full mt-4 text-xs text-slate-600 hover:text-slate-900"
+          >
+            {authMode === 'signin'
+              ? "Don't have an account? Sign up"
+              : 'Already have an account? Sign in'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <main
-      className={`min-h-screen transition-colors ${
-        checkpointMode ? 'bg-black text-white' : 'bg-slate-50 text-slate-900'
-      }`}
-    >
-      <div className="mx-auto max-w-md px-4 pb-24 pt-6">
-        <header className="mb-5 flex items-center justify-between">
+    <div className={`min-h-screen ${checkpointMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
+      <div className="max-w-md mx-auto px-4 py-5 pb-28">
+        <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-7 w-7 text-emerald-500" />
-            <h1 className="text-xl font-bold tracking-tight">AutoVault</h1>
+            <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-sm">
+              ✓
+            </div>
+            <span className="font-bold text-lg">AutoVault</span>
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={loadDocuments}
-              aria-label="Sync documents"
-              className={`flex items-center justify-center rounded-full p-2 text-xs transition ${
-                checkpointMode
-                  ? 'bg-zinc-800 text-white hover:bg-zinc-700'
-                  : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
-              }`}
+              onClick={fetchDocs}
+              title="Refresh"
+              className="h-9 w-9 rounded-full bg-slate-200/70 text-slate-700 flex items-center justify-center text-sm"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              ↻
             </button>
             <button
               onClick={() => setCheckpointMode(!checkpointMode)}
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                checkpointMode
-                  ? 'bg-emerald-500 text-black'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
-              }`}
+              className="px-3 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold"
             >
-              <WifiOff className="h-3.5 w-3.5" />
               {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
             </button>
+            <button
+              onClick={handleSignOut}
+              className="px-2.5 py-2 rounded-full bg-slate-200/80 text-slate-700 text-xs font-medium"
+            >
+              Out
+            </button>
           </div>
-        </header>
-
-        <section
-          className={`mb-5 rounded-2xl p-4 shadow-sm ${
-            checkpointMode
-              ? 'border border-emerald-500/40 bg-zinc-900'
-              : 'border border-slate-200 bg-white'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Lagos • Registered
-              </p>
-              <h2 className="text-2xl font-extrabold tracking-wide">KJA-482-GX</h2>
-              <p className="text-xs text-slate-500">Toyota Corolla • 2016</p>
-            </div>
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500">
-              <Car className="h-6 w-6" />
-            </div>
-          </div>
-        </section>
-
-        <section className="mb-5 grid grid-cols-3 gap-2.5">
-          <div
-            className={`rounded-xl p-3 text-center ${
-              checkpointMode ? 'border border-emerald-500/40 bg-emerald-950/60' : 'bg-emerald-50'
-            }`}
-          >
-            <p className="text-2xl font-bold text-emerald-600">{nowMs === null ? '—' : validCount}</p>
-            <p className="text-xs font-medium text-emerald-700">Valid</p>
-          </div>
-          <div
-            className={`rounded-xl p-3 text-center ${
-              checkpointMode ? 'border border-amber-500/40 bg-amber-950/60' : 'bg-amber-50'
-            }`}
-          >
-            <p className="text-2xl font-bold text-amber-600">{nowMs === null ? '—' : expiringCount}</p>
-            <p className="text-xs font-medium text-amber-700">Expiring</p>
-          </div>
-          <div
-            className={`rounded-xl p-3 text-center ${
-              checkpointMode ? 'border border-rose-500/40 bg-rose-950/60' : 'bg-rose-50'
-            }`}
-          >
-            <p className="text-2xl font-bold text-rose-600">{nowMs === null ? '—' : expiredCount}</p>
-            <p className="text-xs font-medium text-rose-700">Expired</p>
-          </div>
-        </section>
-
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-bold">Vehicle Documents</h3>
-          <span className="text-xs text-slate-400">
-            {isLoading ? 'Syncing...' : `${docs.length} items`}
-          </span>
         </div>
 
-        <div className="space-y-3">
-          {docs.map((doc) => {
-            const status: DocStatus = nowMs === null ? 'valid' : getStatus(doc.expiryDate, nowMs);
-            const days = nowMs === null ? null : getDaysLeft(doc.expiryDate, nowMs);
+        <div className="rounded-2xl p-4 mb-4 bg-white text-slate-900 border border-slate-200 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+              Lagos • Registered
+            </p>
+            <h2 className="text-2xl font-extrabold tracking-tight">KJA-482-GX</h2>
+            <p className="text-xs text-slate-500">Toyota Corolla • 2016</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl">
+            🚗
+          </div>
+        </div>
 
-            return (
-              <div
-                key={doc.id}
-                className={`rounded-2xl p-4 shadow-sm ${
-                  checkpointMode
-                    ? 'border border-zinc-800 bg-zinc-900'
-                    : 'border border-slate-200 bg-white'
-                }`}
-              >
-                <div className="mb-3 flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2.5">
-                    {status === 'valid' && (
-                      <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
-                    )}
-                    {status === 'expiring' && (
-                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
-                    )}
-                    {status === 'expired' && (
-                      <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-500" />
-                    )}
+        <div className="grid grid-cols-3 gap-3 mb-5">
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-100 p-3 text-center">
+            <div className="text-xl font-bold text-emerald-700">{validCount}</div>
+            <div className="text-xs text-emerald-700">Valid</div>
+          </div>
+          <div className="rounded-2xl bg-amber-50 border border-amber-100 p-3 text-center">
+            <div className="text-xl font-bold text-amber-700">{expiringCount}</div>
+            <div className="text-xs text-amber-700">Expiring</div>
+          </div>
+          <div className="rounded-2xl bg-red-50 border border-red-100 p-3 text-center">
+            <div className="text-xl font-bold text-red-700">{expiredCount}</div>
+            <div className="text-xs text-red-700">Expired</div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-semibold text-sm">Vehicle Documents</h3>
+          <span className="text-xs text-slate-500">{docs.length} items</span>
+        </div>
+
+        {loadingDocs ? (
+          <p className="text-sm text-slate-500 py-8 text-center">Syncing documents...</p>
+        ) : docs.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+            No documents uploaded yet. Tap below to add your first vehicle paper.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {docs.map((doc) => {
+              const status = getStatus(doc.expiry_date);
+              return (
+                <div
+                  key={doc.id}
+                  className="rounded-2xl bg-white text-slate-900 border border-slate-200 p-4 shadow-sm"
+                >
+                  <div className="flex items-start justify-between mb-2">
                     <div>
-                      <h4 className="text-sm font-bold">{doc.title}</h4>
-                      <p className="text-xs text-slate-400">{doc.issuer}</p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Expires: {doc.expiryDate}{' '}
-                        <span className="font-semibold">
-                          {days === null
-                            ? '(—)'
-                            : days >= 0
-                            ? `(${days}d left)`
-                            : `(${Math.abs(days)}d ago)`}
-                        </span>
+                      <h4 className="font-bold text-sm">{doc.title}</h4>
+                      <p className="text-xs text-slate-500">{doc.issuer}</p>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Expires: {doc.expiry_date} ({status.days}d left)
                       </p>
                     </div>
+                    <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${status.color}`}>
+                      {status.label}
+                    </span>
                   </div>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      status === 'valid'
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : status === 'expiring'
-                        ? 'bg-amber-100 text-amber-700'
-                        : 'bg-rose-100 text-rose-700'
-                    }`}
-                  >
-                    {nowMs === null
-                      ? 'Checking'
-                      : status === 'valid'
-                      ? 'Valid'
-                      : status === 'expiring'
-                      ? 'Expiring Soon'
-                      : 'Expired'}
-                  </span>
-                </div>
 
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setPreviewDoc(doc)}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                      checkpointMode
-                        ? 'bg-zinc-800 text-white hover:bg-zinc-700'
-                        : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-                    }`}
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    {doc.fileUrl ? 'View Paper' : 'Details'}
-                  </button>
-
-                  {nowMs !== null && status !== 'valid' && (
+                  <div className="flex items-center gap-2 mt-3">
                     <button
-                      onClick={() => showToast(`Renewal request started for ${doc.title}!`)}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                      onClick={() => handleViewPaper(doc)}
+                      disabled={!doc.file_url}
+                      className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-xs font-semibold text-slate-800"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      Renew Now
+                      {doc.file_url ? 'View Paper' : 'No File Attached'}
                     </button>
-                  )}
-
-                  <button
-                    onClick={() => handleDeleteDoc(doc)}
-                    aria-label="Delete document"
-                    className="flex items-center justify-center rounded-xl bg-rose-50 px-3 py-2 text-rose-600 transition hover:bg-rose-100"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    <button
+                      onClick={() => handleDeleteDoc(doc)}
+                      className="h-9 w-9 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 flex items-center justify-center text-sm"
+                      title="Delete"
+                    >
+                      🗑
+                    </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      <div className="fixed inset-x-0 bottom-5 flex justify-center px-4">
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex w-full max-w-md items-center justify-center gap-2 rounded-2xl bg-slate-900 py-3.5 text-sm font-bold text-white shadow-lg transition hover:bg-slate-800"
-        >
-          <Plus className="h-4 w-4" />
-          Add Vehicle Document
-        </button>
+      <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent">
+        <div className="max-w-md mx-auto">
+          <button
+            onClick={() => {
+              setFormError('');
+              setShowAddModal(true);
+            }}
+            className="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-semibold text-sm shadow-lg"
+          >
+            + Add Vehicle Document
+          </button>
+        </div>
       </div>
 
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center">
-          <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white p-5 text-slate-900 shadow-xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-base font-bold">Add Vehicle Document</h3>
+        <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center p-4 z-50">
+          <div className="w-full max-w-md bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-base">Add Vehicle Document</h3>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="text-slate-400 hover:text-slate-600"
+                className="text-slate-400 hover:text-slate-700 text-xl leading-none"
               >
-                <X className="h-5 w-5" />
+                ×
               </button>
             </div>
 
-            <form onSubmit={handleAddDocument} className="space-y-3">
+            <form onSubmit={handleSaveDoc} className="space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   Document Name *
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g., Hackney Permit or Allocation of Plate"
+                  required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                  placeholder="e.g. Vehicle License"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   Issuing Agency (Optional)
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g., FRSC, VIS Lagos, NIID"
                   value={newIssuer}
                   onChange={(e) => setNewIssuer(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                  placeholder="e.g. VIS Lagos / FRSC"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   Expiry Date *
                 </label>
                 <input
                   type="date"
+                  required
                   value={newExpiry}
                   onChange={(e) => setNewExpiry(e.target.value)}
-                  className="block w-full min-w-0 max-w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   Upload Photo or PDF (Max 5 MB)
                 </label>
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-center transition hover:border-emerald-400">
-                  <Upload className="mb-1 h-5 w-5 text-emerald-600" />
-                  <span className="text-xs font-semibold text-slate-700">
-                    {selectedFile ? selectedFile.name : 'Tap to choose file or take photo'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    onChange={handleFileChange}
-                    className="hidden"
-                  />
-                </label>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                  className="w-full rounded-xl border border-dashed border-slate-300 px-3 py-3 text-xs"
+                />
               </div>
 
-              {formError && <p className="text-xs font-semibold text-rose-600">{formError}</p>}
+              {formError && <p className="text-xs text-red-600 font-medium">{formError}</p>}
 
               <button
                 type="submit"
-                disabled={isSaving}
-                className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+                disabled={saving}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm"
               >
-                {isSaving ? 'Uploading to Cloud...' : 'Save Document to Vault'}
+                {saving ? 'Saving...' : 'Save Document to Vault'}
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {previewDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 text-slate-900 shadow-xl">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold">{previewDoc.title}</h3>
-                <p className="text-xs text-slate-500">{previewDoc.issuer}</p>
-              </div>
-              <button
-                onClick={() => setPreviewDoc(null)}
-                className="text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {previewDoc.fileUrl ? (
-              previewDoc.fileType?.startsWith('image/') ? (
-                <img
-                  src={previewDoc.fileUrl}
-                  alt={previewDoc.title}
-                  className="mb-3 max-h-80 w-full rounded-xl border border-slate-200 object-contain"
-                />
-              ) : (
-                <div className="mb-3 rounded-xl bg-slate-50 p-4 text-center">
-                  <FileText className="mx-auto mb-2 h-8 w-8 text-emerald-600" />
-                  <p className="mb-2 text-xs font-semibold text-slate-700">{previewDoc.fileName}</p>
-                  <a
-                    href={previewDoc.fileUrl}
-                    download={previewDoc.fileName || 'document.pdf'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-block rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    Download / Open PDF
-                  </a>
-                </div>
-              )
-            ) : (
-              <div className="mb-3 rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500">
-                No file uploaded yet for this sample document. Add a new document with a photo or
-                PDF to preview it here.
-              </div>
-            )}
-
-            <p className="text-xs text-slate-500">
-              Expiry Date:{' '}
-              <span className="font-semibold text-slate-800">{previewDoc.expiryDate}</span>
-            </p>
-          </div>
-        </div>
-      )}
-
       {toast && (
-        <div className="fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg z-50">
           {toast}
         </div>
       )}
-    </main>
+    </div>
   );
 }
