@@ -1,359 +1,486 @@
 'use client';
 
-import React, { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   ShieldCheck,
   AlertTriangle,
   XCircle,
-  Car,
-  Plus,
-  QrCode,
   FileText,
+  Plus,
   RefreshCw,
-  CheckCircle2,
+  Car,
   X,
+  WifiOff,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 
 type DocStatus = 'valid' | 'expiring' | 'expired';
 
 interface VehicleDoc {
   id: string;
-  type: string;
+  title: string;
   issuer: string;
-  expiryDate: string;
-  daysLeft: number;
-  status: DocStatus;
-  refNumber: string;
+  expiryDate: string; // YYYY-MM-DD
+  fileDataUrl?: string; // base64 image or PDF
+  fileName?: string;
+  fileType?: string;
 }
 
-const MOCK_DOCS: VehicleDoc[] = [
+const DEFAULT_DOCS: VehicleDoc[] = [
   {
     id: '1',
-    type: 'Vehicle License',
+    title: 'Vehicle License',
     issuer: 'Lagos State (AutoReg)',
     expiryDate: '2027-08-14',
-    daysLeft: 234,
-    status: 'valid',
-    refNumber: 'VL-LAG-884920',
   },
   {
     id: '2',
-    type: 'Third-Party Insurance',
+    title: 'Third-Party Insurance',
     issuer: 'NIID Verified',
     expiryDate: '2027-01-10',
-    daysLeft: 18,
-    status: 'expiring',
-    refNumber: 'INS-992104-NG',
   },
   {
     id: '3',
-    type: 'Roadworthiness Certificate',
-    issuer: 'LACVIS / VIS',
-    expiryDate: '2026-12-01',
-    daysLeft: -22,
-    status: 'expired',
-    refNumber: 'RW-2025-4410',
-  },
-  {
-    id: '4',
-    type: 'Proof of Ownership',
-    issuer: 'MVAA Lagos',
-    expiryDate: '2027-08-14',
-    daysLeft: 234,
-    status: 'valid',
-    refNumber: 'POC-331098',
+    title: 'Roadworthiness Certificate',
+    issuer: 'VIS Lagos',
+    expiryDate: '2026-11-20',
   },
 ];
 
-const STATUS_STYLES: Record<
-  DocStatus,
-  { badge: string; label: string; icon: React.ReactNode }
-> = {
-  valid: {
-    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    label: 'Valid',
-    icon: <CheckCircle2 className="w-4 h-4 text-emerald-600" />,
-  },
-  expiring: {
-    badge: 'bg-amber-50 text-amber-700 border-amber-200',
-    label: 'Expiring Soon',
-    icon: <AlertTriangle className="w-4 h-4 text-amber-600" />,
-  },
-  expired: {
-    badge: 'bg-rose-50 text-rose-700 border-rose-200',
-    label: 'Expired',
-    icon: <XCircle className="w-4 h-4 text-rose-600" />,
-  },
-};
+function getDaysLeft(expiryDate: string): number {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const exp = new Date(expiryDate + 'T00:00:00');
+  return Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
 
-export default function VehicleVaultPage() {
+function getStatus(expiryDate: string): DocStatus {
+  const days = getDaysLeft(expiryDate);
+  if (days < 0) return 'expired';
+  if (days <= 30) return 'expiring';
+  return 'valid';
+}
+
+export default function Home() {
+  const [docs, setDocs] = useState<VehicleDoc[]>(DEFAULT_DOCS);
   const [checkpointMode, setCheckpointMode] = useState(false);
-  const [selectedDoc, setSelectedDoc] = useState<VehicleDoc | null>(null);
-  const [renewalToast, setRenewalToast] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<VehicleDoc | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
-  const handleRequestRenewal = (docType: string) => {
-    setRenewalToast(`Renewal request queued for ${docType}. Agent quote coming shortly.`);
-    setTimeout(() => setRenewalToast(null), 3500);
+  // Add Document Form State
+  const [newTitle, setNewTitle] = useState('');
+  const [newIssuer, setNewIssuer] = useState('');
+  const [newExpiry, setNewExpiry] = useState('');
+  const [newFileDataUrl, setNewFileDataUrl] = useState<string | undefined>();
+  const [newFileName, setNewFileName] = useState<string | undefined>();
+  const [newFileType, setNewFileType] = useState<string | undefined>();
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Load saved documents from localStorage on startup
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('autovault_docs_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setDocs(parsed);
+        }
+      }
+    } catch {
+      // Ignore corrupt storage
+    }
+  }, []);
+
+  // Save documents whenever docs change
+  const saveDocs = (updated: VehicleDoc[]) => {
+    setDocs(updated);
+    try {
+      localStorage.setItem('autovault_docs_v1', JSON.stringify(updated));
+    } catch {
+      showToast('Storage full! Try uploading a smaller photo (under 2MB).');
+    }
   };
 
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Limit to ~2.5MB so localStorage doesn't overflow on mobile
+    if (file.size > 2.5 * 1024 * 1024) {
+      setFormError('File is too large. Please pick a photo or PDF under 2.5 MB.');
+      return;
+    }
+
+    setFormError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setNewFileDataUrl(reader.result as string);
+      setNewFileName(file.name);
+      setNewFileType(file.type);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAddDocument = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim() || !newExpiry) {
+      setFormError('Please enter a document name and expiry date.');
+      return;
+    }
+
+    const newDoc: VehicleDoc = {
+      id: Date.now().toString(),
+      title: newTitle.trim(),
+      issuer: newIssuer.trim() || 'Uploaded Paper',
+      expiryDate: newExpiry,
+      fileDataUrl: newFileDataUrl,
+      fileName: newFileName,
+      fileType: newFileType,
+    };
+
+    saveDocs([newDoc, ...docs]);
+    setShowAddModal(false);
+    setNewTitle('');
+    setNewIssuer('');
+    setNewExpiry('');
+    setNewFileDataUrl(undefined);
+    setNewFileName(undefined);
+    setNewFileType(undefined);
+    setFormError(null);
+    showToast(`${newDoc.title} saved to your vault!`);
+  };
+
+  const handleDeleteDoc = (id: string, title: string) => {
+    const updated = docs.filter((d) => d.id !== id);
+    saveDocs(updated);
+    if (previewDoc?.id === id) setPreviewDoc(null);
+    showToast(`Removed ${title}.`);
+  };
+
+  const validCount = docs.filter((d) => getStatus(d.expiryDate) === 'valid').length;
+  const expiringCount = docs.filter((d) => getStatus(d.expiryDate) === 'expiring').length;
+  const expiredCount = docs.filter((d) => getStatus(d.expiryDate) === 'expired').length;
+
   return (
-    <div className="min-h-screen bg-slate-100 flex justify-center">
-      {/* Mobile-first app shell */}
-      <main
-        className={`w-full max-w-md min-h-screen shadow-xl transition-colors duration-200 ${
-          checkpointMode ? 'bg-slate-950 text-white' : 'bg-white text-slate-900'
-        }`}
-      >
-        {/* Top Header */}
-        <header
-          className={`px-5 pt-6 pb-5 sticky top-0 z-10 border-b ${
+    <main
+      className={`min-h-screen transition-colors ${
+        checkpointMode ? 'bg-black text-white' : 'bg-slate-50 text-slate-900'
+      }`}
+    >
+      <div className="mx-auto max-w-md px-4 pb-24 pt-6">
+        {/* Header */}
+        <header className="mb-5 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-7 w-7 text-emerald-500" />
+            <h1 className="text-xl font-bold tracking-tight">AutoVault</h1>
+          </div>
+          <button
+            onClick={() => setCheckpointMode(!checkpointMode)}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+              checkpointMode
+                ? 'bg-emerald-500 text-black'
+                : 'bg-slate-900 text-white hover:bg-slate-800'
+            }`}
+          >
+            <WifiOff className="h-3.5 w-3.5" />
+            {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
+          </button>
+        </header>
+
+        {/* Vehicle Card */}
+        <section
+          className={`mb-5 rounded-2xl p-4 shadow-sm ${
             checkpointMode
-              ? 'bg-slate-950 border-slate-800'
-              : 'bg-white/95 backdrop-blur border-slate-100'
+              ? 'border border-emerald-500/40 bg-zinc-900'
+              : 'border border-slate-200 bg-white'
           }`}
         >
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShieldCheck
-                className={`w-6 h-6 ${
-                  checkpointMode ? 'text-emerald-400' : 'text-emerald-600'
-                }`}
-              />
-              <span className="font-bold text-lg tracking-tight">AutoVault</span>
-            </div>
-
-            <button
-              onClick={() => setCheckpointMode((prev) => !prev)}
-              className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full transition ${
-                checkpointMode
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'bg-slate-900 text-white'
-              }`}
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
-            </button>
-          </div>
-
-          {/* Active Vehicle Card */}
-          <div
-            className={`mt-4 p-4 rounded-2xl border flex items-center justify-between ${
-              checkpointMode
-                ? 'bg-slate-900 border-slate-800'
-                : 'bg-slate-50 border-slate-200'
-            }`}
-          >
             <div>
-              <p
-                className={`text-xs font-medium uppercase tracking-wider ${
-                  checkpointMode ? 'text-slate-400' : 'text-slate-500'
-                }`}
-              >
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Lagos • Registered
               </p>
-              <h1 className="text-xl font-extrabold tracking-wide mt-0.5">
-                KJA-482-GX
-              </h1>
-              <p
-                className={`text-xs mt-0.5 ${
-                  checkpointMode ? 'text-slate-300' : 'text-slate-600'
-                }`}
-              >
-                Toyota Corolla • 2016
-              </p>
+              <h2 className="text-2xl font-extrabold tracking-wide">KJA-482-GX</h2>
+              <p className="text-xs text-slate-500">Toyota Corolla • 2016</p>
             </div>
-            <div
-              className={`w-12 h-12 rounded-xl flex items-center justify-center ${
-                checkpointMode ? 'bg-slate-800' : 'bg-white border border-slate-200'
-              }`}
-            >
-              <Car className="w-6 h-6 text-emerald-500" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500">
+              <Car className="h-6 w-6" />
             </div>
           </div>
-        </header>
+        </section>
 
-        {/* Checkpoint Mode View (High Contrast, Instant Inspection) */}
-        {checkpointMode ? (
-          <section className="p-5 space-y-3">
-            <p className="text-xs text-emerald-400 font-medium uppercase tracking-wider">
-              Offline Ready • Verified Digital Papers
-            </p>
-            {MOCK_DOCS.map((doc) => (
+        {/* Traffic-Light Summary */}
+        <section className="mb-5 grid grid-cols-3 gap-2.5">
+          <div
+            className={`rounded-xl p-3 text-center ${
+              checkpointMode ? 'bg-emerald-950/60 border border-emerald-500/40' : 'bg-emerald-50'
+            }`}
+          >
+            <p className="text-2xl font-bold text-emerald-600">{validCount}</p>
+            <p className="text-xs font-medium text-emerald-700">Valid</p>
+          </div>
+          <div
+            className={`rounded-xl p-3 text-center ${
+              checkpointMode ? 'bg-amber-950/60 border border-amber-500/40' : 'bg-amber-50'
+            }`}
+          >
+            <p className="text-2xl font-bold text-amber-600">{expiringCount}</p>
+            <p className="text-xs font-medium text-amber-700">Expiring</p>
+          </div>
+          <div
+            className={`rounded-xl p-3 text-center ${
+              checkpointMode ? 'bg-rose-950/60 border border-rose-500/40' : 'bg-rose-50'
+            }`}
+          >
+            <p className="text-2xl font-bold text-rose-600">{expiredCount}</p>
+            <p className="text-xs font-medium text-rose-700">Expired</p>
+          </div>
+        </section>
+
+        {/* Document List */}
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-sm font-bold">Vehicle Documents</h3>
+          <span className="text-xs text-slate-400">{docs.length} items</span>
+        </div>
+
+        <div className="space-y-3">
+          {docs.map((doc) => {
+            const status = getStatus(doc.expiryDate);
+            const days = getDaysLeft(doc.expiryDate);
+
+            return (
               <div
                 key={doc.id}
-                onClick={() => setSelectedDoc(doc)}
-                className="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-between active:scale-[0.98] transition cursor-pointer"
+                className={`rounded-2xl p-4 shadow-sm ${
+                  checkpointMode
+                    ? 'border border-zinc-800 bg-zinc-900'
+                    : 'border border-slate-200 bg-white'
+                }`}
               >
-                <div>
-                  <h2 className="font-semibold text-base text-white">{doc.type}</h2>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Ref: {doc.refNumber} • Exp: {doc.expiryDate}
-                  </p>
-                </div>
-                <span
-                  className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                    doc.status === 'valid'
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : doc.status === 'expiring'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-rose-500/20 text-rose-300'
-                  }`}
-                >
-                  {doc.status.toUpperCase()}
-                </span>
-              </div>
-            ))}
-          </section>
-        ) : (
-          /* Standard Vault Dashboard */
-          <section className="p-5 space-y-5 pb-24">
-            {/* Summary Strip */}
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100 text-center">
-                <p className="text-lg font-bold text-emerald-700">2</p>
-                <p className="text-[11px] font-medium text-emerald-600">Valid</p>
-              </div>
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-100 text-center">
-                <p className="text-lg font-bold text-amber-700">1</p>
-                <p className="text-[11px] font-medium text-amber-600">Expiring</p>
-              </div>
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-100 text-center">
-                <p className="text-lg font-bold text-rose-700">1</p>
-                <p className="text-[11px] font-medium text-rose-600">Expired</p>
-              </div>
-            </div>
-
-            {/* Document List */}
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="font-bold text-sm text-slate-800">
-                  Vehicle Documents
-                </h2>
-                <span className="text-xs text-slate-500">4 items</span>
-              </div>
-
-              <div className="space-y-3">
-                {MOCK_DOCS.map((doc) => {
-                  const style = STATUS_STYLES[doc.status];
-                  return (
-                    <div
-                      key={doc.id}
-                      className="p-4 rounded-2xl border border-slate-200 bg-white shadow-sm"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                          <div className="mt-0.5">{style.icon}</div>
-                          <div>
-                            <h3 className="font-semibold text-sm text-slate-900">
-                              {doc.type}
-                            </h3>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              {doc.issuer}
-                            </p>
-                            <p className="text-xs font-medium text-slate-700 mt-1.5">
-                              Expires: {doc.expiryDate}{' '}
-                              <span
-                                className={
-                                  doc.daysLeft < 0
-                                    ? 'text-rose-600'
-                                    : doc.daysLeft <= 30
-                                    ? 'text-amber-600'
-                                    : 'text-emerald-600'
-                                }
-                              >
-                                (
-                                {doc.daysLeft < 0
-                                  ? `${Math.abs(doc.daysLeft)}d overdue`
-                                  : `${doc.daysLeft}d left`}
-                                )
-                              </span>
-                            </p>
-                          </div>
-                        </div>
-
-                        <span
-                          className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border whitespace-nowrap ${style.badge}`}
-                        >
-                          {style.label}
+                <div className="mb-3 flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    {status === 'valid' && (
+                      <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
+                    )}
+                    {status === 'expiring' && (
+                      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+                    )}
+                    {status === 'expired' && (
+                      <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-500" />
+                    )}
+                    <div>
+                      <h4 className="text-sm font-bold">{doc.title}</h4>
+                      <p className="text-xs text-slate-400">{doc.issuer}</p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Expires: {doc.expiryDate}{' '}
+                        <span className="font-semibold">
+                          ({days >= 0 ? `${days}d left` : `${Math.abs(days)}d ago`})
                         </span>
-                      </div>
-
-                      <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-2">
-                        <button
-                          onClick={() => setSelectedDoc(doc)}
-                          className="flex-1 flex items-center justify-center gap-1.5 text-xs font-semibold py-2 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          View Paper
-                        </button>
-                        {doc.status !== 'valid' && (
-                          <button
-                            onClick={() => handleRequestRenewal(doc.type)}
-                            className="flex-1 flex items-center justify-center gap-1.5 text-xs font-semibold py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            Renew Now
-                          </button>
-                        )}
-                      </div>
+                      </p>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-        )}
+                  </div>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      status === 'valid'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : status === 'expiring'
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-rose-100 text-rose-700'
+                    }`}
+                  >
+                    {status === 'valid' ? 'Valid' : status === 'expiring' ? 'Expiring Soon' : 'Expired'}
+                  </span>
+                </div>
 
-        {/* Bottom Floating Add Button */}
-        {!checkpointMode && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 w-full max-w-md px-5">
-            <button
-              onClick={() =>
-                setRenewalToast('Upload modal connects to Supabase Storage next!')
-              }
-              className="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-semibold text-sm shadow-lg flex items-center justify-center gap-2 hover:bg-slate-800 transition"
-            >
-              <Plus className="w-4 h-4" />
-              Add Vehicle Document
-            </button>
-          </div>
-        )}
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setPreviewDoc(doc)}
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                      checkpointMode
+                        ? 'bg-zinc-800 text-white hover:bg-zinc-700'
+                        : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                    }`}
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    {doc.fileDataUrl ? 'View Paper' : 'Details'}
+                  </button>
 
-        {/* Toast Notification */}
-        {renewalToast && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 w-[90%] max-w-sm bg-slate-900 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-xl z-50 text-center">
-            {renewalToast}
-          </div>
-        )}
+                  {status !== 'valid' && (
+                    <button
+                      onClick={() => showToast(`Renewal request started for ${doc.title}!`)}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Renew Now
+                    </button>
+                  )}
 
-        {/* Quick Document Preview Modal */}
-        {selectedDoc && (
-          <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
-            <div className="w-full max-w-sm bg-white text-slate-900 rounded-2xl p-5 shadow-2xl">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="font-bold text-base">{selectedDoc.type}</h3>
-                <button
-                  onClick={() => setSelectedDoc(null)}
-                  className="p-1 rounded-full hover:bg-slate-100"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                  <button
+                    onClick={() => handleDeleteDoc(doc.id, doc.title)}
+                    aria-label="Delete document"
+                    className="flex items-center justify-center rounded-xl bg-rose-50 px-3 py-2 text-rose-600 transition hover:bg-rose-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="h-48 rounded-xl bg-slate-100 border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-500 text-xs">
-                <FileText className="w-8 h-8 mb-2 text-slate-400" />
-                <p>PDF / Image preview renders here</p>
-                <p className="font-mono text-[11px] mt-1">{selectedDoc.refNumber}</p>
-              </div>
-              <button
-                onClick={() => setSelectedDoc(null)}
-                className="w-full mt-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold"
-              >
-                Close Preview
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Floating Add Button */}
+      <div className="fixed inset-x-0 bottom-5 flex justify-center px-4">
+        <button
+          onClick={() => setShowAddModal(true)}
+          className="flex w-full max-w-md items-center justify-center gap-2 rounded-2xl bg-slate-900 py-3.5 text-sm font-bold text-white shadow-lg transition hover:bg-slate-800"
+        >
+          <Plus className="h-4 w-4" />
+          Add Vehicle Document
+        </button>
+      </div>
+
+      {/* Add Document Modal */}
+      {showAddModal && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 text-slate-900 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">Add Vehicle Document</h3>
+              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-5 w-5" />
               </button>
             </div>
+
+            <form onSubmit={handleAddDocument} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Document Name *
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g., Hackney Permit or Allocation of Plate"
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Issuing Agency (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g., FRSC, VIS Lagos, NIID"
+                  value={newIssuer}
+                  onChange={(e) => setNewIssuer(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Expiry Date *
+                </label>
+                <input
+                  type="date"
+                  value={newExpiry}
+                  onChange={(e) => setNewExpiry(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Upload Photo or PDF (Max 2.5 MB)
+                </label>
+                <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-center transition hover:border-emerald-400">
+                  <Upload className="mb-1 h-5 w-5 text-emerald-600" />
+                  <span className="text-xs font-semibold text-slate-700">
+                    {newFileName ? newFileName : 'Tap to choose file or take photo'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {formError && <p className="text-xs font-semibold text-rose-600">{formError}</p>}
+
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-700"
+              >
+                Save Document to Vault
+              </button>
+            </form>
           </div>
-        )}
-      </main>
-    </div>
+        </div>
+      )}
+
+      {/* Preview Modal */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 text-slate-900 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">{previewDoc.title}</h3>
+                <p className="text-xs text-slate-500">{previewDoc.issuer}</p>
+              </div>
+              <button onClick={() => setPreviewDoc(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {previewDoc.fileDataUrl ? (
+              previewDoc.fileType?.startsWith('image/') ? (
+                <img
+                  src={previewDoc.fileDataUrl}
+                  alt={previewDoc.title}
+                  className="mb-3 max-h-80 w-full rounded-xl object-contain border border-slate-200"
+                />
+              ) : (
+                <div className="mb-3 rounded-xl bg-slate-50 p-4 text-center">
+                  <FileText className="mx-auto mb-2 h-8 w-8 text-emerald-600" />
+                  <p className="mb-2 text-xs font-semibold text-slate-700">{previewDoc.fileName}</p>
+                  <a
+                    href={previewDoc.fileDataUrl}
+                    download={previewDoc.fileName || 'document.pdf'}
+                    className="inline-block rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Download / Open PDF
+                  </a>
+                </div>
+              )
+            ) : (
+              <div className="mb-3 rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500">
+                No file uploaded yet for this sample document. Add a new document with a photo or PDF to preview it here.
+              </div>
+            )}
+
+            <p className="text-xs text-slate-500">
+              Expiry Date: <span className="font-semibold text-slate-800">{previewDoc.expiryDate}</span>
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+          {toast}
+        </div>
+      )}
+    </main>
   );
 }
