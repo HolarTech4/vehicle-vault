@@ -398,11 +398,11 @@ export default function Home() {
                   Expiry Date *
                 </label>
                 <input
-                  type="date"
-                  value={newExpiry}
-                  onChange={(e) => setNewExpiry(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
-                />
+  type="date"
+  value={newExpiry}
+  onChange={(e) => setNewExpiry(e.target.value)}
+  className="block w-full min-w-0 max-w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+/>
               </div>
 
               <div>
