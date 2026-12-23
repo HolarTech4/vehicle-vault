@@ -60,12 +60,12 @@ export default function AutoVaultPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [toast, setToast] = useState('');
-const [viewerOpen, setViewerOpen] = useState(false);
-const [viewerTitle, setViewerTitle] = useState('');
-const [viewerUrl, setViewerUrl] = useState('');
-const [viewerType, setViewerType] = useState('');
-const [viewerLoading, setViewerLoading] = useState(false);
 
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [viewerTitle, setViewerTitle] = useState('');
+  const [viewerUrl, setViewerUrl] = useState('');
+  const [viewerType, setViewerType] = useState('');
+  const [viewerLoading, setViewerLoading] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -247,60 +247,33 @@ const [viewerLoading, setViewerLoading] = useState(false);
   };
 
   const handleViewPaper = async (doc: VehicleDoc) => {
-  setViewerTitle(doc.title);
-  setViewerType(doc.file_type || '');
-  setViewerUrl('');
-  setViewerLoading(true);
-  setViewerOpen(true);
+    setViewerTitle(doc.title);
+    setViewerType(doc.file_type || '');
+    setViewerUrl('');
+    setViewerLoading(true);
+    setViewerOpen(true);
 
-  try {
-    const path = extractStoragePath(doc.file_url);
-    if (!path) {
-      if (doc.file_url.startsWith('http')) {
-        setViewerUrl(doc.file_url);
-      }
-      return;
-    }
-
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase.storage
-      .from('vehicle-docs')
-      .createSignedUrl(path, 300);
-
-    if (error) throw error;
-    setViewerUrl(data.signedUrl);
-  } catch (err: any) {
-    showToast(err?.message || 'Could not load document preview.');
-    setViewerOpen(false);
-  } finally {
-    setViewerLoading(false);
-  }
-};
-
-    const path = extractStoragePath(doc.file_url);
-    if (!path) {
-      if (doc.file_url.startsWith('http')) {
-        window.open(doc.file_url, '_blank', 'noopener,noreferrer');
-      }
-      return;
-    }
-
-    const newTab = window.open('', '_blank');
     try {
+      const path = extractStoragePath(doc.file_url);
+      if (!path) {
+        if (doc.file_url.startsWith('http')) {
+          setViewerUrl(doc.file_url);
+        }
+        return;
+      }
+
       const supabase = getSupabaseClient();
       const { data, error } = await supabase.storage
         .from('vehicle-docs')
         .createSignedUrl(path, 300);
 
       if (error) throw error;
-      if (newTab) {
-        newTab.location.href = data.signedUrl;
-      } else {
-        window.location.href = data.signedUrl;
-      }
+      setViewerUrl(data.signedUrl);
     } catch (err: any) {
-      if (newTab) newTab.close();
-      showToast(err?.message || 'Could not open document file.');
+      showToast(err?.message || 'Could not load document preview.');
+      setViewerOpen(false);
+    } finally {
+      setViewerLoading(false);
     }
   };
 
@@ -846,56 +819,57 @@ const [viewerLoading, setViewerLoading] = useState(false);
           </div>
         </div>
       )}
-{viewerOpen && (
-  <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
-    <div className="w-full max-w-lg bg-white text-slate-900 rounded-3xl p-4 shadow-2xl max-h-[88vh] flex flex-col">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="font-bold text-sm truncate pr-3">{viewerTitle}</h3>
-        <div className="flex items-center gap-2">
-          {viewerUrl && (
-            <a
-              href={viewerUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs font-semibold text-emerald-700 hover:underline"
-            >
-              Open Raw
-            </a>
-          )}
-          <button
-            onClick={() => {
-              setViewerOpen(false);
-              setViewerUrl('');
-            }}
-            className="text-slate-500 hover:text-slate-900 text-xl leading-none px-1"
-          >
-            ×
-          </button>
-        </div>
-      </div>
 
-      <div className="flex-1 min-h-[260px] bg-slate-100 rounded-2xl overflow-hidden flex items-center justify-center">
-        {viewerLoading ? (
-          <p className="text-xs text-slate-500">Loading private paper...</p>
-        ) : !viewerUrl ? (
-          <p className="text-xs text-slate-500">No preview available.</p>
-        ) : viewerType.includes('pdf') || viewerUrl.toLowerCase().includes('.pdf') ? (
-          <iframe
-            src={viewerUrl}
-            title={viewerTitle}
-            className="w-full h-[65vh] border-0"
-          />
-        ) : (
-          <img
-            src={viewerUrl}
-            alt={viewerTitle}
-            className="max-h-[65vh] w-auto object-contain"
-          />
-        )}
-      </div>
-    </div>
-  </div>
-)}
+      {viewerOpen && (
+        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
+          <div className="w-full max-w-lg bg-white text-slate-900 rounded-3xl p-4 shadow-2xl max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-bold text-sm truncate pr-3">{viewerTitle}</h3>
+              <div className="flex items-center gap-2">
+                {viewerUrl && (
+                  <a
+                    href={viewerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-semibold text-emerald-700 hover:underline"
+                  >
+                    Open Raw
+                  </a>
+                )}
+                <button
+                  onClick={() => {
+                    setViewerOpen(false);
+                    setViewerUrl('');
+                  }}
+                  className="text-slate-500 hover:text-slate-900 text-xl leading-none px-1"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-[260px] bg-slate-100 rounded-2xl overflow-hidden flex items-center justify-center">
+              {viewerLoading ? (
+                <p className="text-xs text-slate-500">Loading private paper...</p>
+              ) : !viewerUrl ? (
+                <p className="text-xs text-slate-500">No preview available.</p>
+              ) : viewerType.includes('pdf') || viewerUrl.toLowerCase().includes('.pdf') ? (
+                <iframe
+                  src={viewerUrl}
+                  title={viewerTitle}
+                  className="w-full h-[65vh] border-0"
+                />
+              ) : (
+                <img
+                  src={viewerUrl}
+                  alt={viewerTitle}
+                  className="max-h-[65vh] w-auto object-contain"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg z-50">
