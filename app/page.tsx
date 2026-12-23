@@ -253,9 +253,12 @@ export default function Home() {
       setNewExpiry('');
       setSelectedFile(null);
       showToast(`${created.title} synced to cloud!`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to save document.';
-      setFormError(msg);
+    } catch (err: any) {
+  const msg =
+    err?.message ||
+    err?.error_description ||
+    (typeof err === 'object' ? JSON.stringify(err) : String(err));
+  setFormError(msg || 'Failed to save document.');
     } finally {
       setIsSaving(false);
     }
