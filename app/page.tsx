@@ -4,9 +4,20 @@ import React, { useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabase';
 
+interface Vehicle {
+  id: string;
+  user_id: string;
+  plate_number: string;
+  make: string;
+  model: string;
+  year: number;
+  state_label: string;
+}
+
 interface VehicleDoc {
   id: string;
   user_id?: string;
+  vehicle_id?: string | null;
   title: string;
   issuer: string;
   expiry_date: string;
@@ -25,6 +36,17 @@ export default function AutoVaultPage() {
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
   const [submittingAuth, setSubmittingAuth] = useState(false);
+
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
+  const [showAddVehicleModal, setShowAddVehicleModal] = useState(false);
+  const [plateNumber, setPlateNumber] = useState('');
+  const [make, setMake] = useState('');
+  const [model, setModel] = useState('');
+  const [year, setYear] = useState('2020');
+  const [stateLabel, setStateLabel] = useState('Lagos • Registered');
+  const [vehicleError, setVehicleError] = useState('');
+  const [savingVehicle, setSavingVehicle] = useState(false);
 
   const [docs, setDocs] = useState<VehicleDoc[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
@@ -64,14 +86,41 @@ export default function AutoVaultPage() {
     };
   }, []);
 
-  const fetchDocs = async () => {
+  const fetchVehicles = async () => {
     if (!user) return;
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('vehicles')
+      .select('*')
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      showToast(error.message || 'Could not load vehicles.');
+      return;
+    }
+
+    const list = data ?? [];
+    setVehicles(list);
+    if (list.length === 0) {
+      setSelectedVehicleId('');
+    } else if (!list.some((v) => v.id === selectedVehicleId)) {
+      setSelectedVehicleId(list[0].id);
+    }
+  };
+
+  const fetchDocs = async (vehicleId?: string) => {
+    const targetVehicleId = vehicleId ?? selectedVehicleId;
+    if (!user || !targetVehicleId) {
+      setDocs([]);
+      return;
+    }
     setLoadingDocs(true);
     try {
       const supabase = getSupabaseClient();
       const { data, error } = await supabase
         .from('documents')
         .select('*')
+        .eq('vehicle_id', targetVehicleId)
         .order('expiry_date', { ascending: true });
 
       if (error) throw error;
@@ -85,11 +134,23 @@ export default function AutoVaultPage() {
 
   useEffect(() => {
     if (user) {
-      fetchDocs();
+      fetchVehicles();
     } else {
+      setVehicles([]);
+      setSelectedVehicleId('');
       setDocs([]);
     }
   }, [user]);
+
+  useEffect(() => {
+    if (user && selectedVehicleId) {
+      fetchDocs(selectedVehicleId);
+    } else {
+      setDocs([]);
+    }
+  }, [user, selectedVehicleId]);
+
+  const activeVehicle = vehicles.find((v) => v.id === selectedVehicleId) ?? null;
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,8 +180,55 @@ export default function AutoVaultPage() {
   const handleSignOut = async () => {
     const supabase = getSupabaseClient();
     await supabase.auth.signOut();
+    setVehicles([]);
+    setSelectedVehicleId('');
     setDocs([]);
     setCheckpointMode(false);
+  };
+
+  const handleAddVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setVehicleError('');
+
+    const parsedYear = Number(year);
+    if (!plateNumber.trim() || !make.trim() || !model.trim() || Number.isNaN(parsedYear)) {
+      setVehicleError('Plate number, make, model, and valid year are required.');
+      return;
+    }
+
+    setSavingVehicle(true);
+    try {
+      const supabase = getSupabaseClient();
+      const { data: created, error } = await supabase
+        .from('vehicles')
+        .insert({
+          user_id: user.id,
+          plate_number: plateNumber.trim().toUpperCase(),
+          make: make.trim(),
+          model: model.trim(),
+          year: parsedYear,
+          state_label: stateLabel.trim() || 'Nigeria • Registered',
+        })
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      setVehicles((prev) => [...prev, created]);
+      setSelectedVehicleId(created.id);
+      setShowAddVehicleModal(false);
+      setPlateNumber('');
+      setMake('');
+      setModel('');
+      setYear('2020');
+      setStateLabel('Lagos • Registered');
+      showToast(`${created.plate_number} added!`);
+    } catch (err: any) {
+      setVehicleError(err?.message || 'Could not add vehicle.');
+    } finally {
+      setSavingVehicle(false);
+    }
   };
 
   const extractStoragePath = (fileUrl: string) => {
@@ -133,29 +241,39 @@ export default function AutoVaultPage() {
   };
 
   const handleViewPaper = async (doc: VehicleDoc) => {
-    try {
-      const path = extractStoragePath(doc.file_url);
-      if (!path) {
-        if (doc.file_url.startsWith('http')) {
-          window.open(doc.file_url, '_blank', 'noopener,noreferrer');
-        }
-        return;
+    const path = extractStoragePath(doc.file_url);
+    if (!path) {
+      if (doc.file_url.startsWith('http')) {
+        window.open(doc.file_url, '_blank', 'noopener,noreferrer');
       }
+      return;
+    }
+
+    const newTab = window.open('', '_blank');
+    try {
       const supabase = getSupabaseClient();
       const { data, error } = await supabase.storage
         .from('vehicle-docs')
         .createSignedUrl(path, 300);
 
       if (error) throw error;
-      window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+      if (newTab) {
+        newTab.location.href = data.signedUrl;
+      } else {
+        window.location.href = data.signedUrl;
+      }
     } catch (err: any) {
+      if (newTab) newTab.close();
       showToast(err?.message || 'Could not open document file.');
     }
   };
 
   const handleSaveDoc = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || !selectedVehicleId) {
+      setFormError('Select or add a vehicle first.');
+      return;
+    }
     setFormError('');
 
     if (!newTitle.trim() || !newExpiry) {
@@ -177,7 +295,7 @@ export default function AutoVaultPage() {
 
       if (selectedFile) {
         const cleanName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        storedPath = `${user.id}/${Date.now()}-${cleanName}`;
+        storedPath = `${user.id}/${selectedVehicleId}/${Date.now()}-${cleanName}`;
         fileName = selectedFile.name;
         fileType = selectedFile.type;
 
@@ -192,6 +310,7 @@ export default function AutoVaultPage() {
         .from('documents')
         .insert({
           user_id: user.id,
+          vehicle_id: selectedVehicleId,
           title: newTitle.trim(),
           issuer: newIssuer.trim() || 'Unspecified',
           expiry_date: newExpiry,
@@ -348,7 +467,7 @@ export default function AutoVaultPage() {
   return (
     <div className={`min-h-screen ${checkpointMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
       <div className="max-w-md mx-auto px-4 py-5 pb-28">
-        <div className="flex items-center justify-between mb-5">
+        <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-sm">
               ✓
@@ -357,7 +476,10 @@ export default function AutoVaultPage() {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={fetchDocs}
+              onClick={() => {
+                fetchVehicles();
+                fetchDocs();
+              }}
               title="Refresh"
               className="h-9 w-9 rounded-full bg-slate-200/70 text-slate-700 flex items-center justify-center text-sm"
             >
@@ -378,18 +500,58 @@ export default function AutoVaultPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl p-4 mb-4 bg-white text-slate-900 border border-slate-200 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-              Lagos • Registered
-            </p>
-            <h2 className="text-2xl font-extrabold tracking-tight">KJA-482-GX</h2>
-            <p className="text-xs text-slate-500">Toyota Corolla • 2016</p>
-          </div>
-          <div className="h-11 w-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl">
-            🚗
-          </div>
+        {/* Vehicle Switcher */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-3">
+          {vehicles.map((v) => {
+            const active = v.id === selectedVehicleId;
+            return (
+              <button
+                key={v.id}
+                onClick={() => setSelectedVehicleId(v.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border transition ${
+                  active
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-white text-slate-700 border-slate-200'
+                }`}
+              >
+                {v.plate_number}
+              </button>
+            );
+          })}
+          <button
+            onClick={() => {
+              setVehicleError('');
+              setShowAddVehicleModal(true);
+            }}
+            className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 text-white"
+          >
+            + Vehicle
+          </button>
         </div>
+
+        {activeVehicle ? (
+          <div className="rounded-2xl p-4 mb-4 bg-white text-slate-900 border border-slate-200 shadow-sm flex items-center justify-between">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                {activeVehicle.state_label}
+              </p>
+              <h2 className="text-2xl font-extrabold tracking-tight">{activeVehicle.plate_number}</h2>
+              <p className="text-xs text-slate-500">
+                {activeVehicle.make} {activeVehicle.model} • {activeVehicle.year}
+              </p>
+            </div>
+            <div className="h-11 w-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl">
+              🚗
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl p-5 mb-4 bg-white text-slate-900 border border-dashed border-slate-300 text-center">
+            <p className="text-sm font-semibold mb-1">No vehicle added yet</p>
+            <p className="text-xs text-slate-500 mb-3">
+              Tap <strong>+ Vehicle</strong> above to register your first car.
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-3 mb-5">
           <div className="rounded-2xl bg-emerald-50 border border-emerald-100 p-3 text-center">
@@ -415,7 +577,7 @@ export default function AutoVaultPage() {
           <p className="text-sm text-slate-500 py-8 text-center">Syncing documents...</p>
         ) : docs.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
-            No documents uploaded yet. Tap below to add your first vehicle paper.
+            No documents uploaded for this vehicle yet. Tap below to add one.
           </div>
         ) : (
           <div className="space-y-3">
@@ -465,22 +627,115 @@ export default function AutoVaultPage() {
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent">
         <div className="max-w-md mx-auto">
           <button
+            disabled={!selectedVehicleId}
             onClick={() => {
               setFormError('');
               setShowAddModal(true);
             }}
-            className="w-full py-3.5 rounded-2xl bg-slate-900 text-white font-semibold text-sm shadow-lg"
+            className="w-full py-3.5 rounded-2xl bg-slate-900 disabled:opacity-40 text-white font-semibold text-sm shadow-lg"
           >
             + Add Vehicle Document
           </button>
         </div>
       </div>
 
+      {showAddVehicleModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center p-4 z-50">
+          <div className="w-full max-w-md bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-base">Add Vehicle</h3>
+              <button
+                onClick={() => setShowAddVehicleModal(false)}
+                className="text-slate-400 hover:text-slate-700 text-xl leading-none"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleAddVehicle} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Plate Number *</label>
+                <input
+                  type="text"
+                  required
+                  value={plateNumber}
+                  onChange={(e) => setPlateNumber(e.target.value)}
+                  placeholder="e.g. ABC-123-DE"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm uppercase"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Make *</label>
+                  <input
+                    type="text"
+                    required
+                    value={make}
+                    onChange={(e) => setMake(e.target.value)}
+                    placeholder="e.g. Toyota"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Model *</label>
+                  <input
+                    type="text"
+                    required
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="e.g. Camry"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Year *</label>
+                  <input
+                    type="number"
+                    required
+                    min={1980}
+                    max={2030}
+                    value={year}
+                    onChange={(e) => setYear(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Registration Label</label>
+                  <input
+                    type="text"
+                    value={stateLabel}
+                    onChange={(e) => setStateLabel(e.target.value)}
+                    placeholder="Lagos • Registered"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+
+              {vehicleError && <p className="text-xs text-red-600 font-medium">{vehicleError}</p>}
+
+              <button
+                type="submit"
+                disabled={savingVehicle}
+                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm"
+              >
+                {savingVehicle ? 'Saving...' : 'Save Vehicle'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showAddModal && (
         <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center p-4 z-50">
           <div className="w-full max-w-md bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-bold text-base">Add Vehicle Document</h3>
+              <h3 className="font-bold text-base">
+                Add Document ({activeVehicle?.plate_number})
+              </h3>
               <button
                 onClick={() => setShowAddModal(false)}
                 className="text-slate-400 hover:text-slate-700 text-xl leading-none"
