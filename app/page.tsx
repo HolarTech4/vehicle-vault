@@ -96,6 +96,7 @@ export default function Home() {
   const loadDocuments = useCallback(async () => {
     setIsLoading(true);
     try {
+      const supabase = getSupabaseClient();
       const { data, error } = await supabase
         .from('documents')
         .select('*')
@@ -104,7 +105,7 @@ export default function Home() {
       if (error) throw error;
 
       if (data && data.length > 0) {
-        const mapped: VehicleDoc[] = data.map((row) => ({
+        const mapped: VehicleDoc[] = data.map((row: Record<string, any>) => ({
           id: row.id,
           title: row.title,
           issuer: row.issuer || 'Uploaded Paper',
@@ -184,6 +185,7 @@ export default function Home() {
     setFormError(null);
 
     try {
+      const supabase = getSupabaseClient();
       let uploadedUrl: string | null = null;
       let uploadedName: string | null = null;
       let uploadedType: string | null = null;
@@ -262,6 +264,7 @@ export default function Home() {
   const handleDeleteDoc = async (doc: VehicleDoc) => {
     try {
       if (!doc.id.startsWith('default-')) {
+        const supabase = getSupabaseClient();
         const { error: dbError } = await supabase.from('documents').delete().eq('id', doc.id);
         if (dbError) throw dbError;
 
