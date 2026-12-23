@@ -22,7 +22,7 @@ interface VehicleDoc {
   title: string;
   issuer: string;
   expiryDate: string; // YYYY-MM-DD
-  fileDataUrl?: string; // base64 image or PDF
+  fileDataUrl?: string;
   fileName?: string;
   fileType?: string;
 }
@@ -48,15 +48,15 @@ const DEFAULT_DOCS: VehicleDoc[] = [
   },
 ];
 
-function getDaysLeft(expiryDate: string): number {
-  const today = new Date();
+function getDaysLeft(expiryDate: string, nowMs: number): number {
+  const today = new Date(nowMs);
   today.setHours(0, 0, 0, 0);
-  const exp = new Date(expiryDate + 'T00:00:00');
+  const exp = new Date(`${expiryDate}T00:00:00`);
   return Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
-function getStatus(expiryDate: string): DocStatus {
-  const days = getDaysLeft(expiryDate);
+function getStatus(expiryDate: string, nowMs: number): DocStatus {
+  const days = getDaysLeft(expiryDate, nowMs);
   if (days < 0) return 'expired';
   if (days <= 30) return 'expiring';
   return 'valid';
@@ -64,12 +64,12 @@ function getStatus(expiryDate: string): DocStatus {
 
 export default function Home() {
   const [docs, setDocs] = useState<VehicleDoc[]>(DEFAULT_DOCS);
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const [checkpointMode, setCheckpointMode] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<VehicleDoc | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Add Document Form State
   const [newTitle, setNewTitle] = useState('');
   const [newIssuer, setNewIssuer] = useState('');
   const [newExpiry, setNewExpiry] = useState('');
@@ -78,8 +78,8 @@ export default function Home() {
   const [newFileType, setNewFileType] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Load saved documents from localStorage on startup
   useEffect(() => {
+    setNowMs(Date.now());
     try {
       const saved = localStorage.getItem('autovault_docs_v1');
       if (saved) {
@@ -93,7 +93,6 @@ export default function Home() {
     }
   }, []);
 
-  // Save documents whenever docs change
   const saveDocs = (updated: VehicleDoc[]) => {
     setDocs(updated);
     try {
@@ -112,7 +111,6 @@ export default function Home() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Limit to ~2.5MB so localStorage doesn't overflow on mobile
     if (file.size > 2.5 * 1024 * 1024) {
       setFormError('File is too large. Please pick a photo or PDF under 2.5 MB.');
       return;
@@ -164,9 +162,12 @@ export default function Home() {
     showToast(`Removed ${title}.`);
   };
 
-  const validCount = docs.filter((d) => getStatus(d.expiryDate) === 'valid').length;
-  const expiringCount = docs.filter((d) => getStatus(d.expiryDate) === 'expiring').length;
-  const expiredCount = docs.filter((d) => getStatus(d.expiryDate) === 'expired').length;
+  const validCount =
+    nowMs === null ? 0 : docs.filter((d) => getStatus(d.expiryDate, nowMs) === 'valid').length;
+  const expiringCount =
+    nowMs === null ? 0 : docs.filter((d) => getStatus(d.expiryDate, nowMs) === 'expiring').length;
+  const expiredCount =
+    nowMs === null ? 0 : docs.filter((d) => getStatus(d.expiryDate, nowMs) === 'expired').length;
 
   return (
     <main
@@ -175,7 +176,6 @@ export default function Home() {
       }`}
     >
       <div className="mx-auto max-w-md px-4 pb-24 pt-6">
-        {/* Header */}
         <header className="mb-5 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-7 w-7 text-emerald-500" />
@@ -194,7 +194,6 @@ export default function Home() {
           </button>
         </header>
 
-        {/* Vehicle Card */}
         <section
           className={`mb-5 rounded-2xl p-4 shadow-sm ${
             checkpointMode
@@ -216,35 +215,33 @@ export default function Home() {
           </div>
         </section>
 
-        {/* Traffic-Light Summary */}
         <section className="mb-5 grid grid-cols-3 gap-2.5">
           <div
             className={`rounded-xl p-3 text-center ${
-              checkpointMode ? 'bg-emerald-950/60 border border-emerald-500/40' : 'bg-emerald-50'
+              checkpointMode ? 'border border-emerald-500/40 bg-emerald-950/60' : 'bg-emerald-50'
             }`}
           >
-            <p className="text-2xl font-bold text-emerald-600">{validCount}</p>
+            <p className="text-2xl font-bold text-emerald-600">{nowMs === null ? '—' : validCount}</p>
             <p className="text-xs font-medium text-emerald-700">Valid</p>
           </div>
           <div
             className={`rounded-xl p-3 text-center ${
-              checkpointMode ? 'bg-amber-950/60 border border-amber-500/40' : 'bg-amber-50'
+              checkpointMode ? 'border border-amber-500/40 bg-amber-950/60' : 'bg-amber-50'
             }`}
           >
-            <p className="text-2xl font-bold text-amber-600">{expiringCount}</p>
+            <p className="text-2xl font-bold text-amber-600">{nowMs === null ? '—' : expiringCount}</p>
             <p className="text-xs font-medium text-amber-700">Expiring</p>
           </div>
           <div
             className={`rounded-xl p-3 text-center ${
-              checkpointMode ? 'bg-rose-950/60 border border-rose-500/40' : 'bg-rose-50'
+              checkpointMode ? 'border border-rose-500/40 bg-rose-950/60' : 'bg-rose-50'
             }`}
           >
-            <p className="text-2xl font-bold text-rose-600">{expiredCount}</p>
+            <p className="text-2xl font-bold text-rose-600">{nowMs === null ? '—' : expiredCount}</p>
             <p className="text-xs font-medium text-rose-700">Expired</p>
           </div>
         </section>
 
-        {/* Document List */}
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-bold">Vehicle Documents</h3>
           <span className="text-xs text-slate-400">{docs.length} items</span>
@@ -252,8 +249,8 @@ export default function Home() {
 
         <div className="space-y-3">
           {docs.map((doc) => {
-            const status = getStatus(doc.expiryDate);
-            const days = getDaysLeft(doc.expiryDate);
+            const status: DocStatus = nowMs === null ? 'valid' : getStatus(doc.expiryDate, nowMs);
+            const days = nowMs === null ? null : getDaysLeft(doc.expiryDate, nowMs);
 
             return (
               <div
@@ -281,7 +278,11 @@ export default function Home() {
                       <p className="mt-1 text-xs text-slate-500">
                         Expires: {doc.expiryDate}{' '}
                         <span className="font-semibold">
-                          ({days >= 0 ? `${days}d left` : `${Math.abs(days)}d ago`})
+                          {days === null
+                            ? '(—)'
+                            : days >= 0
+                            ? `(${days}d left)`
+                            : `(${Math.abs(days)}d ago)`}
                         </span>
                       </p>
                     </div>
@@ -295,7 +296,13 @@ export default function Home() {
                         : 'bg-rose-100 text-rose-700'
                     }`}
                   >
-                    {status === 'valid' ? 'Valid' : status === 'expiring' ? 'Expiring Soon' : 'Expired'}
+                    {nowMs === null
+                      ? 'Checking'
+                      : status === 'valid'
+                      ? 'Valid'
+                      : status === 'expiring'
+                      ? 'Expiring Soon'
+                      : 'Expired'}
                   </span>
                 </div>
 
@@ -312,7 +319,7 @@ export default function Home() {
                     {doc.fileDataUrl ? 'View Paper' : 'Details'}
                   </button>
 
-                  {status !== 'valid' && (
+                  {nowMs !== null && status !== 'valid' && (
                     <button
                       onClick={() => showToast(`Renewal request started for ${doc.title}!`)}
                       className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
@@ -336,7 +343,6 @@ export default function Home() {
         </div>
       </div>
 
-      {/* Floating Add Button */}
       <div className="fixed inset-x-0 bottom-5 flex justify-center px-4">
         <button
           onClick={() => setShowAddModal(true)}
@@ -347,13 +353,15 @@ export default function Home() {
         </button>
       </div>
 
-      {/* Add Document Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 text-slate-900 shadow-xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-bold">Add Vehicle Document</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setShowAddModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -428,7 +436,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* Preview Modal */}
       {previewDoc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 text-slate-900 shadow-xl">
@@ -437,7 +444,10 @@ export default function Home() {
                 <h3 className="text-base font-bold">{previewDoc.title}</h3>
                 <p className="text-xs text-slate-500">{previewDoc.issuer}</p>
               </div>
-              <button onClick={() => setPreviewDoc(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setPreviewDoc(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -447,7 +457,7 @@ export default function Home() {
                 <img
                   src={previewDoc.fileDataUrl}
                   alt={previewDoc.title}
-                  className="mb-3 max-h-80 w-full rounded-xl object-contain border border-slate-200"
+                  className="mb-3 max-h-80 w-full rounded-xl border border-slate-200 object-contain"
                 />
               ) : (
                 <div className="mb-3 rounded-xl bg-slate-50 p-4 text-center">
@@ -464,18 +474,19 @@ export default function Home() {
               )
             ) : (
               <div className="mb-3 rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500">
-                No file uploaded yet for this sample document. Add a new document with a photo or PDF to preview it here.
+                No file uploaded yet for this sample document. Add a new document with a photo or
+                PDF to preview it here.
               </div>
             )}
 
             <p className="text-xs text-slate-500">
-              Expiry Date: <span className="font-semibold text-slate-800">{previewDoc.expiryDate}</span>
+              Expiry Date:{' '}
+              <span className="font-semibold text-slate-800">{previewDoc.expiryDate}</span>
             </p>
           </div>
         </div>
       )}
 
-      {/* Toast Notification */}
       {toast && (
         <div className="fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg">
           {toast}
