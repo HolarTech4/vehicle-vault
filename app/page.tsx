@@ -52,6 +52,7 @@ export default function AutoVaultPage() {
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [checkpointMode, setCheckpointMode] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingDoc, setEditingDoc] = useState<VehicleDoc | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
   const [newIssuer, setNewIssuer] = useState('');
@@ -246,6 +247,26 @@ export default function AutoVaultPage() {
     return decodeURIComponent(fileUrl.slice(idx + marker.length).split('?')[0]);
   };
 
+  const openAddModal = () => {
+    setEditingDoc(null);
+    setNewTitle('');
+    setNewIssuer('');
+    setNewExpiry('');
+    setSelectedFile(null);
+    setFormError('');
+    setShowAddModal(true);
+  };
+
+  const openEditModal = (doc: VehicleDoc) => {
+    setEditingDoc(doc);
+    setNewTitle(doc.title);
+    setNewIssuer(doc.issuer === 'Unspecified' ? '' : doc.issuer);
+    setNewExpiry(doc.expiry_date);
+    setSelectedFile(null);
+    setFormError('');
+    setShowAddModal(true);
+  };
+
   const handleViewPaper = async (doc: VehicleDoc) => {
     setViewerTitle(doc.title);
     setViewerType(doc.file_type || '');
@@ -298,6 +319,63 @@ export default function AutoVaultPage() {
     setSaving(true);
     try {
       const supabase = getSupabaseClient();
+
+      // EDIT / RENEW EXISTING DOCUMENT
+      if (editingDoc) {
+        let updatedPath = editingDoc.file_url || '';
+        let updatedFileName = editingDoc.file_name || '';
+        let updatedFileType = editingDoc.file_type || '';
+        const oldPath = extractStoragePath(editingDoc.file_url);
+
+        if (selectedFile) {
+          const cleanName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+          updatedPath = `${user.id}/${selectedVehicleId}/${Date.now()}-${cleanName}`;
+          updatedFileName = selectedFile.name;
+          updatedFileType = selectedFile.type;
+
+          const { error: uploadError } = await supabase.storage
+            .from('vehicle-docs')
+            .upload(updatedPath, selectedFile, { upsert: false });
+
+          if (uploadError) throw uploadError;
+        }
+
+        const { data: updated, error: updateError } = await supabase
+          .from('documents')
+          .update({
+            title: newTitle.trim(),
+            issuer: newIssuer.trim() || 'Unspecified',
+            expiry_date: newExpiry,
+            file_url: updatedPath,
+            file_name: updatedFileName,
+            file_type: updatedFileType,
+          })
+          .eq('id', editingDoc.id)
+          .select()
+          .single();
+
+        if (updateError) throw updateError;
+
+        if (selectedFile && oldPath && oldPath !== updatedPath) {
+          await supabase.storage.from('vehicle-docs').remove([oldPath]);
+        }
+
+        setDocs((prev) =>
+          prev
+            .map((d) => (d.id === updated.id ? updated : d))
+            .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
+        );
+        setShowAddModal(false);
+        setEditingDoc(null);
+        setNewTitle('');
+        setNewIssuer('');
+        setNewExpiry('');
+        setSelectedFile(null);
+        showToast(`${updated.title} updated!`);
+        return;
+      }
+
+      // ADD NEW DOCUMENT
       let storedPath = '';
       let fileName = '';
       let fileType = '';
@@ -332,7 +410,9 @@ export default function AutoVaultPage() {
 
       if (insertError) throw insertError;
 
-      setDocs((prev) => [...prev, created]);
+      setDocs((prev) =>
+        [...prev, created].sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
+      );
       setShowAddModal(false);
       setNewTitle('');
       setNewIssuer('');
@@ -616,7 +696,13 @@ export default function AutoVaultPage() {
                       disabled={!doc.file_url}
                       className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-xs font-semibold text-slate-800"
                     >
-                      {doc.file_url ? 'View Paper' : 'No File Attached'}
+                      {doc.file_url ? 'View Paper' : 'No File'}
+                    </button>
+                    <button
+                      onClick={() => openEditModal(doc)}
+                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold"
+                    >
+                      Edit / Renew
                     </button>
                     <button
                       onClick={() => handleDeleteDoc(doc)}
@@ -637,10 +723,7 @@ export default function AutoVaultPage() {
         <div className="max-w-md mx-auto">
           <button
             disabled={!selectedVehicleId}
-            onClick={() => {
-              setFormError('');
-              setShowAddModal(true);
-            }}
+            onClick={openAddModal}
             className="w-full py-3.5 rounded-2xl bg-slate-900 disabled:opacity-40 text-white font-semibold text-sm shadow-lg"
           >
             + Add Vehicle Document
@@ -743,10 +826,15 @@ export default function AutoVaultPage() {
           <div className="w-full max-w-md bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-bold text-base">
-                Add Document ({activeVehicle?.plate_number})
+                {editingDoc
+                  ? `Edit / Renew (${activeVehicle?.plate_number})`
+                  : `Add Document (${activeVehicle?.plate_number})`}
               </h3>
               <button
-                onClick={() => setShowAddModal(false)}
+                onClick={() => {
+                  setShowAddModal(false);
+                  setEditingDoc(null);
+                }}
                 className="text-slate-400 hover:text-slate-700 text-xl leading-none"
               >
                 ×
@@ -796,7 +884,9 @@ export default function AutoVaultPage() {
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Upload Photo or PDF (Max 5 MB)
+                  {editingDoc
+                    ? 'Replace Photo or PDF (Optional, Max 5 MB)'
+                    : 'Upload Photo or PDF (Max 5 MB)'}
                 </label>
                 <input
                   type="file"
@@ -804,6 +894,11 @@ export default function AutoVaultPage() {
                   onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
                   className="w-full rounded-xl border border-dashed border-slate-300 px-3 py-3 text-xs"
                 />
+                {editingDoc?.file_name && !selectedFile && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Current file: {editingDoc.file_name}
+                  </p>
+                )}
               </div>
 
               {formError && <p className="text-xs text-red-600 font-medium">{formError}</p>}
@@ -813,7 +908,11 @@ export default function AutoVaultPage() {
                 disabled={saving}
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm"
               >
-                {saving ? 'Saving...' : 'Save Document to Vault'}
+                {saving
+                  ? 'Saving...'
+                  : editingDoc
+                  ? 'Save Changes'
+                  : 'Save Document to Vault'}
               </button>
             </form>
           </div>
