@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
   AlertTriangle,
@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
 
 type DocStatus = 'valid' | 'expiring' | 'expired';
 
@@ -22,26 +23,27 @@ interface VehicleDoc {
   title: string;
   issuer: string;
   expiryDate: string; // YYYY-MM-DD
-  fileDataUrl?: string;
+  fileUrl?: string;
   fileName?: string;
   fileType?: string;
+  storagePath?: string;
 }
 
 const DEFAULT_DOCS: VehicleDoc[] = [
   {
-    id: '1',
+    id: 'default-1',
     title: 'Vehicle License',
     issuer: 'Lagos State (AutoReg)',
     expiryDate: '2027-08-14',
   },
   {
-    id: '2',
+    id: 'default-2',
     title: 'Third-Party Insurance',
     issuer: 'NIID Verified',
     expiryDate: '2027-01-10',
   },
   {
-    id: '3',
+    id: 'default-3',
     title: 'Roadworthiness Certificate',
     issuer: 'VIS Lagos',
     expiryDate: '2026-11-20',
@@ -62,8 +64,18 @@ function getStatus(expiryDate: string, nowMs: number): DocStatus {
   return 'valid';
 }
 
+function extractStoragePath(fileUrl?: string): string | undefined {
+  if (!fileUrl) return undefined;
+  const marker = '/object/public/vehicle-docs/';
+  const idx = fileUrl.indexOf(marker);
+  if (idx === -1) return undefined;
+  return decodeURIComponent(fileUrl.slice(idx + marker.length));
+}
+
 export default function Home() {
   const [docs, setDocs] = useState<VehicleDoc[]>(DEFAULT_DOCS);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [checkpointMode, setCheckpointMode] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<VehicleDoc | null>(null);
@@ -73,93 +85,205 @@ export default function Home() {
   const [newTitle, setNewTitle] = useState('');
   const [newIssuer, setNewIssuer] = useState('');
   const [newExpiry, setNewExpiry] = useState('');
-  const [newFileDataUrl, setNewFileDataUrl] = useState<string | undefined>();
-  const [newFileName, setNewFileName] = useState<string | undefined>();
-  const [newFileType, setNewFileType] = useState<string | undefined>();
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  const loadDocuments = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('documents')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+
+      if (data && data.length > 0) {
+        const mapped: VehicleDoc[] = data.map((row) => ({
+          id: row.id,
+          title: row.title,
+          issuer: row.issuer || 'Uploaded Paper',
+          expiryDate: row.expiry_date,
+          fileUrl: row.file_url || undefined,
+          fileName: row.file_name || undefined,
+          fileType: row.file_type || undefined,
+          storagePath: extractStoragePath(row.file_url),
+        }));
+        setDocs(mapped);
+        try {
+          localStorage.setItem('autovault_docs_cache_v1', JSON.stringify(mapped));
+        } catch {
+          // Ignore cache errors
+        }
+      } else {
+        try {
+          const cached = localStorage.getItem('autovault_docs_cache_v1');
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              setDocs(parsed);
+              return;
+            }
+          }
+        } catch {
+          // Ignore
+        }
+        setDocs(DEFAULT_DOCS);
+      }
+    } catch {
+      try {
+        const cached = localStorage.getItem('autovault_docs_cache_v1');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setDocs(parsed);
+            showToast('Offline mode: showing cached documents.');
+            return;
+          }
+        }
+      } catch {
+        // Ignore
+      }
+      showToast('Could not reach cloud sync. Showing defaults.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     setNowMs(Date.now());
-    try {
-      const saved = localStorage.getItem('autovault_docs_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setDocs(parsed);
-        }
-      }
-    } catch {
-      // Ignore corrupt storage
-    }
-  }, []);
-
-  const saveDocs = (updated: VehicleDoc[]) => {
-    setDocs(updated);
-    try {
-      localStorage.setItem('autovault_docs_v1', JSON.stringify(updated));
-    } catch {
-      showToast('Storage full! Try uploading a smaller photo (under 2MB).');
-    }
-  };
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3500);
-  };
+    loadDocuments();
+  }, [loadDocuments]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 2.5 * 1024 * 1024) {
-      setFormError('File is too large. Please pick a photo or PDF under 2.5 MB.');
+    if (file.size > 5 * 1024 * 1024) {
+      setFormError('File is too large. Please pick a photo or PDF under 5 MB.');
       return;
     }
 
     setFormError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      setNewFileDataUrl(reader.result as string);
-      setNewFileName(file.name);
-      setNewFileType(file.type);
-    };
-    reader.readAsDataURL(file);
+    setSelectedFile(file);
   };
 
-  const handleAddDocument = (e: React.FormEvent) => {
+  const handleAddDocument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newExpiry) {
       setFormError('Please enter a document name and expiry date.');
       return;
     }
 
-    const newDoc: VehicleDoc = {
-      id: Date.now().toString(),
-      title: newTitle.trim(),
-      issuer: newIssuer.trim() || 'Uploaded Paper',
-      expiryDate: newExpiry,
-      fileDataUrl: newFileDataUrl,
-      fileName: newFileName,
-      fileType: newFileType,
-    };
-
-    saveDocs([newDoc, ...docs]);
-    setShowAddModal(false);
-    setNewTitle('');
-    setNewIssuer('');
-    setNewExpiry('');
-    setNewFileDataUrl(undefined);
-    setNewFileName(undefined);
-    setNewFileType(undefined);
+    setIsSaving(true);
     setFormError(null);
-    showToast(`${newDoc.title} saved to your vault!`);
+
+    try {
+      let uploadedUrl: string | null = null;
+      let uploadedName: string | null = null;
+      let uploadedType: string | null = null;
+      let storagePath: string | undefined;
+
+      if (selectedFile) {
+        const safeName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        storagePath = `${Date.now()}-${safeName}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from('vehicle-docs')
+          .upload(storagePath, selectedFile, {
+            cacheControl: '3600',
+            upsert: false,
+          });
+
+        if (uploadError) throw uploadError;
+
+        const { data: publicUrlData } = supabase.storage
+          .from('vehicle-docs')
+          .getPublicUrl(storagePath);
+
+        uploadedUrl = publicUrlData.publicUrl;
+        uploadedName = selectedFile.name;
+        uploadedType = selectedFile.type || 'application/octet-stream';
+      }
+
+      const { data: inserted, error: insertError } = await supabase
+        .from('documents')
+        .insert({
+          title: newTitle.trim(),
+          issuer: newIssuer.trim() || 'Uploaded Paper',
+          expiry_date: newExpiry,
+          file_url: uploadedUrl,
+          file_name: uploadedName,
+          file_type: uploadedType,
+        })
+        .select()
+        .single();
+
+      if (insertError) throw insertError;
+
+      const created: VehicleDoc = {
+        id: inserted.id,
+        title: inserted.title,
+        issuer: inserted.issuer || 'Uploaded Paper',
+        expiryDate: inserted.expiry_date,
+        fileUrl: inserted.file_url || undefined,
+        fileName: inserted.file_name || undefined,
+        fileType: inserted.file_type || undefined,
+        storagePath,
+      };
+
+      const nextDocs = [created, ...docs.filter((d) => !d.id.startsWith('default-'))];
+      setDocs(nextDocs);
+      try {
+        localStorage.setItem('autovault_docs_cache_v1', JSON.stringify(nextDocs));
+      } catch {
+        // Ignore
+      }
+
+      setShowAddModal(false);
+      setNewTitle('');
+      setNewIssuer('');
+      setNewExpiry('');
+      setSelectedFile(null);
+      showToast(`${created.title} synced to cloud!`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save document.';
+      setFormError(msg);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDeleteDoc = (id: string, title: string) => {
-    const updated = docs.filter((d) => d.id !== id);
-    saveDocs(updated);
-    if (previewDoc?.id === id) setPreviewDoc(null);
-    showToast(`Removed ${title}.`);
+  const handleDeleteDoc = async (doc: VehicleDoc) => {
+    try {
+      if (!doc.id.startsWith('default-')) {
+        const { error: dbError } = await supabase.from('documents').delete().eq('id', doc.id);
+        if (dbError) throw dbError;
+
+        const pathToRemove = doc.storagePath || extractStoragePath(doc.fileUrl);
+        if (pathToRemove) {
+          await supabase.storage.from('vehicle-docs').remove([pathToRemove]);
+        }
+      }
+
+      const updated = docs.filter((d) => d.id !== doc.id);
+      setDocs(updated);
+      try {
+        localStorage.setItem('autovault_docs_cache_v1', JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+
+      if (previewDoc?.id === doc.id) setPreviewDoc(null);
+      showToast(`Removed ${doc.title}.`);
+    } catch {
+      showToast(`Could not delete ${doc.title} from cloud.`);
+    }
   };
 
   const validCount =
@@ -181,17 +305,30 @@ export default function Home() {
             <ShieldCheck className="h-7 w-7 text-emerald-500" />
             <h1 className="text-xl font-bold tracking-tight">AutoVault</h1>
           </div>
-          <button
-            onClick={() => setCheckpointMode(!checkpointMode)}
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-              checkpointMode
-                ? 'bg-emerald-500 text-black'
-                : 'bg-slate-900 text-white hover:bg-slate-800'
-            }`}
-          >
-            <WifiOff className="h-3.5 w-3.5" />
-            {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={loadDocuments}
+              aria-label="Sync documents"
+              className={`flex items-center justify-center rounded-full p-2 text-xs transition ${
+                checkpointMode
+                  ? 'bg-zinc-800 text-white hover:bg-zinc-700'
+                  : 'bg-slate-200 text-slate-800 hover:bg-slate-300'
+              }`}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              onClick={() => setCheckpointMode(!checkpointMode)}
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                checkpointMode
+                  ? 'bg-emerald-500 text-black'
+                  : 'bg-slate-900 text-white hover:bg-slate-800'
+              }`}
+            >
+              <WifiOff className="h-3.5 w-3.5" />
+              {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
+            </button>
+          </div>
         </header>
 
         <section
@@ -244,7 +381,9 @@ export default function Home() {
 
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-bold">Vehicle Documents</h3>
-          <span className="text-xs text-slate-400">{docs.length} items</span>
+          <span className="text-xs text-slate-400">
+            {isLoading ? 'Syncing...' : `${docs.length} items`}
+          </span>
         </div>
 
         <div className="space-y-3">
@@ -316,7 +455,7 @@ export default function Home() {
                     }`}
                   >
                     <FileText className="h-3.5 w-3.5" />
-                    {doc.fileDataUrl ? 'View Paper' : 'Details'}
+                    {doc.fileUrl ? 'View Paper' : 'Details'}
                   </button>
 
                   {nowMs !== null && status !== 'valid' && (
@@ -330,7 +469,7 @@ export default function Home() {
                   )}
 
                   <button
-                    onClick={() => handleDeleteDoc(doc.id, doc.title)}
+                    onClick={() => handleDeleteDoc(doc)}
                     aria-label="Delete document"
                     className="flex items-center justify-center rounded-xl bg-rose-50 px-3 py-2 text-rose-600 transition hover:bg-rose-100"
                   >
@@ -398,21 +537,21 @@ export default function Home() {
                   Expiry Date *
                 </label>
                 <input
-  type="date"
-  value={newExpiry}
-  onChange={(e) => setNewExpiry(e.target.value)}
-  className="block w-full min-w-0 max-w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
-/>
+                  type="date"
+                  value={newExpiry}
+                  onChange={(e) => setNewExpiry(e.target.value)}
+                  className="block w-full min-w-0 max-w-full appearance-none rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                />
               </div>
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Upload Photo or PDF (Max 2.5 MB)
+                  Upload Photo or PDF (Max 5 MB)
                 </label>
                 <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-center transition hover:border-emerald-400">
                   <Upload className="mb-1 h-5 w-5 text-emerald-600" />
                   <span className="text-xs font-semibold text-slate-700">
-                    {newFileName ? newFileName : 'Tap to choose file or take photo'}
+                    {selectedFile ? selectedFile.name : 'Tap to choose file or take photo'}
                   </span>
                   <input
                     type="file"
@@ -427,9 +566,10 @@ export default function Home() {
 
               <button
                 type="submit"
-                className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-700"
+                disabled={isSaving}
+                className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:opacity-60"
               >
-                Save Document to Vault
+                {isSaving ? 'Uploading to Cloud...' : 'Save Document to Vault'}
               </button>
             </form>
           </div>
@@ -452,10 +592,10 @@ export default function Home() {
               </button>
             </div>
 
-            {previewDoc.fileDataUrl ? (
+            {previewDoc.fileUrl ? (
               previewDoc.fileType?.startsWith('image/') ? (
                 <img
-                  src={previewDoc.fileDataUrl}
+                  src={previewDoc.fileUrl}
                   alt={previewDoc.title}
                   className="mb-3 max-h-80 w-full rounded-xl border border-slate-200 object-contain"
                 />
@@ -464,8 +604,10 @@ export default function Home() {
                   <FileText className="mx-auto mb-2 h-8 w-8 text-emerald-600" />
                   <p className="mb-2 text-xs font-semibold text-slate-700">{previewDoc.fileName}</p>
                   <a
-                    href={previewDoc.fileDataUrl}
+                    href={previewDoc.fileUrl}
                     download={previewDoc.fileName || 'document.pdf'}
+                    target="_blank"
+                    rel="noreferrer"
                     className="inline-block rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
                   >
                     Download / Open PDF
