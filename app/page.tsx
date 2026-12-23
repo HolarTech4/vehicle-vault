@@ -27,6 +27,51 @@ interface VehicleDoc {
   created_at?: string;
 }
 
+const DB_NAME = 'autovault-offline-db';
+const STORE_NAME = 'papers';
+
+function openPaperDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveCachedPaper(key: string, blob: Blob, mimeType: string) {
+  try {
+    const db = await openPaperDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put({ blob, mimeType, savedAt: Date.now() }, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function getCachedPaper(key: string): Promise<{ blob: Blob; mimeType: string } | null> {
+  try {
+    const db = await openPaperDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
 export default function AutoVaultPage() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -36,6 +81,9 @@ export default function AutoVaultPage() {
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
   const [submittingAuth, setSubmittingAuth] = useState(false);
+
+  const [isOnline, setIsOnline] = useState(true);
+  const [usingCache, setUsingCache] = useState(false);
 
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
@@ -65,13 +113,32 @@ export default function AutoVaultPage() {
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerTitle, setViewerTitle] = useState('');
   const [viewerUrl, setViewerUrl] = useState('');
+  const [viewerObjectUrl, setViewerObjectUrl] = useState('');
   const [viewerType, setViewerType] = useState('');
+  const [viewerFromCache, setViewerFromCache] = useState(false);
   const [viewerLoading, setViewerLoading] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3500);
   };
+
+  useEffect(() => {
+    setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -93,8 +160,26 @@ export default function AutoVaultPage() {
     };
   }, []);
 
+  const vehiclesCacheKey = (userId: string) => `autovault:vehicles:${userId}`;
+  const docsCacheKey = (userId: string, vehicleId: string) => `autovault:docs:${userId}:${vehicleId}`;
+
   const fetchVehicles = async () => {
     if (!user) return;
+    const cacheKey = vehiclesCacheKey(user.id);
+
+    if (!navigator.onLine) {
+      const saved = localStorage.getItem(cacheKey);
+      if (saved) {
+        const list: Vehicle[] = JSON.parse(saved);
+        setVehicles(list);
+        setUsingCache(true);
+        if (list.length && !list.some((v) => v.id === selectedVehicleId)) {
+          setSelectedVehicleId(list[0].id);
+        }
+      }
+      return;
+    }
+
     const supabase = getSupabaseClient();
     const { data, error } = await supabase
       .from('vehicles')
@@ -102,12 +187,25 @@ export default function AutoVaultPage() {
       .order('created_at', { ascending: true });
 
     if (error) {
-      showToast(error.message || 'Could not load vehicles.');
+      const saved = localStorage.getItem(cacheKey);
+      if (saved) {
+        const list: Vehicle[] = JSON.parse(saved);
+        setVehicles(list);
+        setUsingCache(true);
+        if (list.length && !list.some((v) => v.id === selectedVehicleId)) {
+          setSelectedVehicleId(list[0].id);
+        }
+      } else {
+        showToast(error.message || 'Could not load vehicles.');
+      }
       return;
     }
 
     const list = data ?? [];
     setVehicles(list);
+    setUsingCache(false);
+    localStorage.setItem(cacheKey, JSON.stringify(list));
+
     if (list.length === 0) {
       setSelectedVehicleId('');
     } else if (!list.some((v) => v.id === selectedVehicleId)) {
@@ -121,8 +219,17 @@ export default function AutoVaultPage() {
       setDocs([]);
       return;
     }
+    const cacheKey = docsCacheKey(user.id, targetVehicleId);
     setLoadingDocs(true);
+
     try {
+      if (!navigator.onLine) {
+        const saved = localStorage.getItem(cacheKey);
+        setDocs(saved ? JSON.parse(saved) : []);
+        setUsingCache(true);
+        return;
+      }
+
       const supabase = getSupabaseClient();
       const { data, error } = await supabase
         .from('documents')
@@ -131,9 +238,18 @@ export default function AutoVaultPage() {
         .order('expiry_date', { ascending: true });
 
       if (error) throw error;
-      setDocs(data ?? []);
-    } catch (err: any) {
-      showToast(err?.message || 'Could not load documents.');
+      const list = data ?? [];
+      setDocs(list);
+      setUsingCache(false);
+      localStorage.setItem(cacheKey, JSON.stringify(list));
+    } catch {
+      const saved = localStorage.getItem(cacheKey);
+      if (saved) {
+        setDocs(JSON.parse(saved));
+        setUsingCache(true);
+      } else {
+        showToast('Could not load documents.');
+      }
     } finally {
       setLoadingDocs(false);
     }
@@ -146,6 +262,7 @@ export default function AutoVaultPage() {
       setVehicles([]);
       setSelectedVehicleId('');
       setDocs([]);
+      setUsingCache(false);
     }
   }, [user]);
 
@@ -196,6 +313,10 @@ export default function AutoVaultPage() {
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!navigator.onLine) {
+      setVehicleError('Reconnect to add a new vehicle.');
+      return;
+    }
     setVehicleError('');
 
     const parsedYear = Number(year);
@@ -222,7 +343,9 @@ export default function AutoVaultPage() {
 
       if (error) throw error;
 
-      setVehicles((prev) => [...prev, created]);
+      const updatedVehicles = [...vehicles, created];
+      setVehicles(updatedVehicles);
+      localStorage.setItem(vehiclesCacheKey(user.id), JSON.stringify(updatedVehicles));
       setSelectedVehicleId(created.id);
       setShowAddVehicleModal(false);
       setPlateNumber('');
@@ -247,6 +370,16 @@ export default function AutoVaultPage() {
     return decodeURIComponent(fileUrl.slice(idx + marker.length).split('?')[0]);
   };
 
+  const closeViewer = () => {
+    if (viewerObjectUrl) {
+      URL.revokeObjectURL(viewerObjectUrl);
+    }
+    setViewerObjectUrl('');
+    setViewerUrl('');
+    setViewerFromCache(false);
+    setViewerOpen(false);
+  };
+
   const openAddModal = () => {
     setEditingDoc(null);
     setNewTitle('');
@@ -268,31 +401,77 @@ export default function AutoVaultPage() {
   };
 
   const handleViewPaper = async (doc: VehicleDoc) => {
+    if (viewerObjectUrl) {
+      URL.revokeObjectURL(viewerObjectUrl);
+      setViewerObjectUrl('');
+    }
     setViewerTitle(doc.title);
     setViewerType(doc.file_type || '');
     setViewerUrl('');
+    setViewerFromCache(false);
     setViewerLoading(true);
     setViewerOpen(true);
 
+    const cacheKey = `paper:${user?.id ?? 'anon'}:${doc.id}`;
+    const cached = await getCachedPaper(cacheKey);
+
     try {
       const path = extractStoragePath(doc.file_url);
+      if (!navigator.onLine && cached) {
+        const objUrl = URL.createObjectURL(cached.blob);
+        setViewerObjectUrl(objUrl);
+        setViewerUrl(objUrl);
+        setViewerType(cached.mimeType || doc.file_type || '');
+        setViewerFromCache(true);
+        return;
+      }
+
+      let signedUrl = '';
       if (!path) {
-        if (doc.file_url.startsWith('http')) {
-          setViewerUrl(doc.file_url);
+        if (doc.file_url.startsWith('http')) signedUrl = doc.file_url;
+      } else {
+        const supabase = getSupabaseClient();
+        const { data, error } = await supabase.storage
+          .from('vehicle-docs')
+          .createSignedUrl(path, 300);
+        if (error) throw error;
+        signedUrl = data.signedUrl;
+      }
+
+      if (!signedUrl) {
+        if (cached) {
+          const objUrl = URL.createObjectURL(cached.blob);
+          setViewerObjectUrl(objUrl);
+          setViewerUrl(objUrl);
+          setViewerFromCache(true);
         }
         return;
       }
 
-      const supabase = getSupabaseClient();
-      const { data, error } = await supabase.storage
-        .from('vehicle-docs')
-        .createSignedUrl(path, 300);
-
-      if (error) throw error;
-      setViewerUrl(data.signedUrl);
-    } catch (err: any) {
-      showToast(err?.message || 'Could not load document preview.');
-      setViewerOpen(false);
+      const res = await fetch(signedUrl);
+      if (res.ok) {
+        const blob = await res.blob();
+        const mimeType = blob.type || doc.file_type || 'application/octet-stream';
+        await saveCachedPaper(cacheKey, blob, mimeType);
+        const objUrl = URL.createObjectURL(blob);
+        setViewerObjectUrl(objUrl);
+        setViewerUrl(objUrl);
+        setViewerType(mimeType);
+        setViewerFromCache(false);
+      } else {
+        setViewerUrl(signedUrl);
+      }
+    } catch {
+      if (cached) {
+        const objUrl = URL.createObjectURL(cached.blob);
+        setViewerObjectUrl(objUrl);
+        setViewerUrl(objUrl);
+        setViewerType(cached.mimeType || doc.file_type || '');
+        setViewerFromCache(true);
+      } else {
+        showToast('Offline and no cached copy for this paper yet.');
+        setViewerOpen(false);
+      }
     } finally {
       setViewerLoading(false);
     }
@@ -302,6 +481,10 @@ export default function AutoVaultPage() {
     e.preventDefault();
     if (!user || !selectedVehicleId) {
       setFormError('Select or add a vehicle first.');
+      return;
+    }
+    if (!navigator.onLine) {
+      setFormError('Reconnect to upload or renew documents.');
       return;
     }
     setFormError('');
@@ -320,7 +503,6 @@ export default function AutoVaultPage() {
     try {
       const supabase = getSupabaseClient();
 
-      // EDIT / RENEW EXISTING DOCUMENT
       if (editingDoc) {
         let updatedPath = editingDoc.file_url || '';
         let updatedFileName = editingDoc.file_name || '';
@@ -338,6 +520,11 @@ export default function AutoVaultPage() {
             .upload(updatedPath, selectedFile, { upsert: false });
 
           if (uploadError) throw uploadError;
+          await saveCachedPaper(
+            `paper:${user.id}:${editingDoc.id}`,
+            selectedFile,
+            selectedFile.type || 'application/octet-stream'
+          );
         }
 
         const { data: updated, error: updateError } = await supabase
@@ -360,11 +547,12 @@ export default function AutoVaultPage() {
           await supabase.storage.from('vehicle-docs').remove([oldPath]);
         }
 
-        setDocs((prev) =>
-          prev
-            .map((d) => (d.id === updated.id ? updated : d))
-            .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
-        );
+        const nextDocs = docs
+          .map((d) => (d.id === updated.id ? updated : d))
+          .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
+        setDocs(nextDocs);
+        localStorage.setItem(docsCacheKey(user.id, selectedVehicleId), JSON.stringify(nextDocs));
+
         setShowAddModal(false);
         setEditingDoc(null);
         setNewTitle('');
@@ -375,7 +563,6 @@ export default function AutoVaultPage() {
         return;
       }
 
-      // ADD NEW DOCUMENT
       let storedPath = '';
       let fileName = '';
       let fileType = '';
@@ -410,9 +597,20 @@ export default function AutoVaultPage() {
 
       if (insertError) throw insertError;
 
-      setDocs((prev) =>
-        [...prev, created].sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))
+      if (selectedFile) {
+        await saveCachedPaper(
+          `paper:${user.id}:${created.id}`,
+          selectedFile,
+          selectedFile.type || 'application/octet-stream'
+        );
+      }
+
+      const nextDocs = [...docs, created].sort((a, b) =>
+        a.expiry_date.localeCompare(b.expiry_date)
       );
+      setDocs(nextDocs);
+      localStorage.setItem(docsCacheKey(user.id, selectedVehicleId), JSON.stringify(nextDocs));
+
       setShowAddModal(false);
       setNewTitle('');
       setNewIssuer('');
@@ -431,6 +629,10 @@ export default function AutoVaultPage() {
   };
 
   const handleDeleteDoc = async (doc: VehicleDoc) => {
+    if (!navigator.onLine) {
+      showToast('Reconnect to delete documents.');
+      return;
+    }
     if (!confirm(`Delete "${doc.title}"?`)) return;
     try {
       const supabase = getSupabaseClient();
@@ -446,7 +648,11 @@ export default function AutoVaultPage() {
         await supabase.storage.from('vehicle-docs').remove([path]);
       }
 
-      setDocs((prev) => prev.filter((d) => d.id !== doc.id));
+      const nextDocs = docs.filter((d) => d.id !== doc.id);
+      setDocs(nextDocs);
+      if (user && selectedVehicleId) {
+        localStorage.setItem(docsCacheKey(user.id, selectedVehicleId), JSON.stringify(nextDocs));
+      }
       showToast(`${doc.title} removed.`);
     } catch (err: any) {
       showToast(err?.message || 'Failed to delete document.');
@@ -556,7 +762,7 @@ export default function AutoVaultPage() {
   return (
     <div className={`min-h-screen ${checkpointMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
       <div className="max-w-md mx-auto px-4 py-5 pb-28">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-sm">
               ✓
@@ -576,7 +782,7 @@ export default function AutoVaultPage() {
             </button>
             <button
               onClick={() => setCheckpointMode(!checkpointMode)}
-              className="px-3 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold"
+              className="px-3 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold border border-slate-700"
             >
               {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
             </button>
@@ -588,6 +794,17 @@ export default function AutoVaultPage() {
             </button>
           </div>
         </div>
+
+        {(!isOnline || usingCache) && (
+          <div className="mb-3 rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 py-2 text-xs font-medium flex items-center justify-between">
+            <span>
+              {!isOnline
+                ? 'Offline — showing cached vault & saved papers'
+                : 'Showing cached snapshot'}
+            </span>
+            <span className="opacity-75">Read-only</span>
+          </div>
+        )}
 
         {/* Vehicle Switcher */}
         <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-3">
@@ -608,11 +825,12 @@ export default function AutoVaultPage() {
             );
           })}
           <button
+            disabled={!isOnline}
             onClick={() => {
               setVehicleError('');
               setShowAddVehicleModal(true);
             }}
-            className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 text-white"
+            className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 text-white disabled:opacity-40"
           >
             + Vehicle
           </button>
@@ -699,14 +917,16 @@ export default function AutoVaultPage() {
                       {doc.file_url ? 'View Paper' : 'No File'}
                     </button>
                     <button
+                      disabled={!isOnline}
                       onClick={() => openEditModal(doc)}
-                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold"
+                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-700 text-xs font-semibold"
                     >
                       Edit / Renew
                     </button>
                     <button
+                      disabled={!isOnline}
                       onClick={() => handleDeleteDoc(doc)}
-                      className="h-9 w-9 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 flex items-center justify-center text-sm"
+                      className="h-9 w-9 rounded-xl bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-600 flex items-center justify-center text-sm"
                       title="Delete"
                     >
                       🗑
@@ -722,11 +942,11 @@ export default function AutoVaultPage() {
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent">
         <div className="max-w-md mx-auto">
           <button
-            disabled={!selectedVehicleId}
+            disabled={!selectedVehicleId || !isOnline}
             onClick={openAddModal}
             className="w-full py-3.5 rounded-2xl bg-slate-900 disabled:opacity-40 text-white font-semibold text-sm shadow-lg"
           >
-            + Add Vehicle Document
+            {isOnline ? '+ Add Vehicle Document' : 'Offline — Add Disabled'}
           </button>
         </div>
       </div>
@@ -923,9 +1143,14 @@ export default function AutoVaultPage() {
         <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
           <div className="w-full max-w-lg bg-white text-slate-900 rounded-3xl p-4 shadow-2xl max-h-[88vh] flex flex-col">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="font-bold text-sm truncate pr-3">{viewerTitle}</h3>
-              <div className="flex items-center gap-2">
-                {viewerUrl && (
+              <div className="min-w-0 pr-3">
+                <h3 className="font-bold text-sm truncate">{viewerTitle}</h3>
+                {viewerFromCache && (
+                  <p className="text-[11px] text-amber-700 font-medium">Offline cached copy</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {viewerUrl && isOnline && (
                   <a
                     href={viewerUrl}
                     target="_blank"
@@ -936,10 +1161,7 @@ export default function AutoVaultPage() {
                   </a>
                 )}
                 <button
-                  onClick={() => {
-                    setViewerOpen(false);
-                    setViewerUrl('');
-                  }}
+                  onClick={closeViewer}
                   className="text-slate-500 hover:text-slate-900 text-xl leading-none px-1"
                 >
                   ×
