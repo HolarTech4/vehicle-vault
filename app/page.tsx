@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabase';
+import { CacheAllPapersButton } from '@/components/CacheAllPapersButton';
 
 interface Vehicle {
   id: string;
@@ -526,6 +527,28 @@ export default function AutoVaultPage() {
     if (idx === -1) return '';
     return decodeURIComponent(fileUrl.slice(idx + marker.length).split('?')[0]);
   };
+
+  const resolveFileUrl = async (fileUrl: string) => {
+    if (!fileUrl) return '';
+    const path = extractStoragePath(fileUrl);
+    if (!path) return fileUrl.startsWith('http') ? fileUrl : '';
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.storage
+      .from('vehicle-docs')
+      .createSignedUrl(path, 300);
+    if (error) throw error;
+    return data.signedUrl;
+  };
+
+  const cacheableDocs = docs
+    .filter((d) => Boolean(d.file_url))
+    .map((d) => ({
+      id: user ? `paper:${user.id}:${d.id}` : d.id,
+      title: d.title,
+      file_name: d.file_name,
+      file_url: d.file_url,
+      resolveUrl: () => resolveFileUrl(d.file_url),
+    }));
 
   const closeViewer = () => {
     if (viewerObjectUrl) {
@@ -1205,6 +1228,16 @@ export default function AutoVaultPage() {
           <h3 className="font-semibold text-sm">Vehicle Documents</h3>
           <span className="text-xs text-slate-400">{docs.length} items</span>
         </div>
+
+        {cacheableDocs.length > 0 && (
+          <div className="mb-3">
+            <CacheAllPapersButton
+              documents={cacheableDocs}
+              isOnline={isOnline}
+              onComplete={() => showToast('Offline paper cache updated.')}
+            />
+          </div>
+        )}
 
         {loadingDocs ? (
           <p className="text-sm text-slate-500 py-8 text-center">Syncing documents...</p>
