@@ -27,8 +27,25 @@ interface VehicleDoc {
   created_at?: string;
 }
 
+interface UserProfile {
+  full_name: string;
+  phone_number: string;
+  email_reminders: boolean;
+  sms_reminders: boolean;
+  reminder_days: number;
+}
+
+const DEFAULT_PROFILE: UserProfile = {
+  full_name: '',
+  phone_number: '',
+  email_reminders: true,
+  sms_reminders: false,
+  reminder_days: 30,
+};
+
 const DB_NAME = 'autovault-offline-db';
 const STORE_NAME = 'papers';
+const THEME_KEY = 'autovault:theme';
 
 function openPaperDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -72,6 +89,20 @@ async function getCachedPaper(key: string): Promise<{ blob: Blob; mimeType: stri
   }
 }
 
+async function clearAllCachedPapers() {
+  try {
+    const db = await openPaperDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore errors
+  }
+}
+
 export default function AutoVaultPage() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -82,6 +113,12 @@ export default function AutoVaultPage() {
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
   const [submittingAuth, setSubmittingAuth] = useState(false);
+
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profile, setProfile] = useState<UserProfile>(DEFAULT_PROFILE);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
 
   const [isOnline, setIsOnline] = useState(true);
   const [usingCache, setUsingCache] = useState(false);
@@ -120,6 +157,8 @@ export default function AutoVaultPage() {
   const [viewerFromCache, setViewerFromCache] = useState(false);
   const [viewerLoading, setViewerLoading] = useState(false);
 
+  const isDark = theme === 'dark' || checkpointMode;
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3500);
@@ -132,10 +171,28 @@ export default function AutoVaultPage() {
     setAuthModalOpen(true);
   };
 
+  const toggleTheme = (nextTheme: 'light' | 'dark') => {
+    setTheme(nextTheme);
+    try {
+      localStorage.setItem(THEME_KEY, nextTheme);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   useEffect(() => {
     const now = new Date();
     now.setHours(0, 0, 0, 0);
     setTodayMs(now.getTime());
+
+    try {
+      const savedTheme = localStorage.getItem(THEME_KEY);
+      if (savedTheme === 'dark' || savedTheme === 'light') {
+        setTheme(savedTheme);
+      }
+    } catch {
+      // Ignore storage errors
+    }
 
     setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
     const onOnline = () => setIsOnline(true);
@@ -181,6 +238,84 @@ export default function AutoVaultPage() {
 
   const vehiclesCacheKey = (userId: string) => `autovault:vehicles:${userId}`;
   const docsCacheKey = (userId: string, vehicleId: string) => `autovault:docs:${userId}:${vehicleId}`;
+  const profileCacheKey = (userId: string) => `autovault:profile:${userId}`;
+
+  const fetchProfile = async () => {
+    if (!user) return;
+    const cacheKey = profileCacheKey(user.id);
+
+    if (!navigator.onLine) {
+      const saved = localStorage.getItem(cacheKey);
+      if (saved) setProfile({ ...DEFAULT_PROFILE, ...JSON.parse(saved) });
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('full_name, phone_number, email_reminders, sms_reminders, reminder_days')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (error) {
+      const saved = localStorage.getItem(cacheKey);
+      if (saved) setProfile({ ...DEFAULT_PROFILE, ...JSON.parse(saved) });
+      return;
+    }
+
+    if (data) {
+      const loaded: UserProfile = {
+        full_name: data.full_name ?? '',
+        phone_number: data.phone_number ?? '',
+        email_reminders: Boolean(data.email_reminders),
+        sms_reminders: Boolean(data.sms_reminders),
+        reminder_days: Number(data.reminder_days ?? 30),
+      };
+      setProfile(loaded);
+      localStorage.setItem(cacheKey, JSON.stringify(loaded));
+    } else {
+      setProfile(DEFAULT_PROFILE);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    if (!navigator.onLine) {
+      setProfileError('Reconnect to save profile changes.');
+      return;
+    }
+
+    setProfileError('');
+    setSavingProfile(true);
+    try {
+      const supabase = getSupabaseClient();
+      const payload = {
+        id: user.id,
+        full_name: profile.full_name.trim(),
+        phone_number: profile.phone_number.trim(),
+        email_reminders: profile.email_reminders,
+        sms_reminders: profile.sms_reminders,
+        reminder_days: Number(profile.reminder_days) || 30,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error } = await supabase.from('profiles').upsert(payload);
+      if (error) throw error;
+
+      localStorage.setItem(profileCacheKey(user.id), JSON.stringify(profile));
+      showToast('Profile & preferences saved!');
+    } catch (err: any) {
+      setProfileError(err?.message || 'Could not save profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleClearCache = async () => {
+    await clearAllCachedPapers();
+    showToast('Offline paper cache cleared.');
+  };
 
   const fetchVehicles = async () => {
     if (!user) return;
@@ -277,10 +412,12 @@ export default function AutoVaultPage() {
   useEffect(() => {
     if (user) {
       fetchVehicles();
+      fetchProfile();
     } else {
       setVehicles([]);
       setSelectedVehicleId('');
       setDocs([]);
+      setProfile(DEFAULT_PROFILE);
       setUsingCache(false);
     }
   }, [user]);
@@ -327,7 +464,7 @@ export default function AutoVaultPage() {
     setSelectedVehicleId('');
     setDocs([]);
     setCheckpointMode(false);
-    showToast('Signed out.');
+    setSettingsOpen(false);
   };
 
   const handleAddVehicle = async (e: React.FormEvent) => {
@@ -707,37 +844,40 @@ export default function AutoVaultPage() {
     );
   }
 
-  // Signed-out Minimalist Landing Page (Option 1)
+  // Signed-out Minimalist Landing Page
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900">
-        <div className="max-w-md mx-auto px-5 py-6 flex flex-col min-h-screen">
-          {/* Top Bar */}
+      <div className={`min-h-screen ${theme === 'dark' ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
+        <div className="max-w-md mx-auto px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-16 flex flex-col min-h-screen">
           <header className="flex items-center justify-between mb-10">
             <div className="flex items-center gap-2.5">
-              <div className="h-9 w-9 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center font-bold text-base shadow-sm">
+              <div className="h-9 w-9 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center font-bold text-base shadow-sm border border-slate-800">
                 ✓
               </div>
               <span className="font-bold text-lg tracking-tight">AutoVault</span>
             </div>
             <button
-              onClick={() => openAuthModal('signin')}
-              className="px-4 py-2 rounded-full bg-white border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-100 transition"
+              onClick={() => toggleTheme(theme === 'dark' ? 'light' : 'dark')}
+              aria-label="Toggle dark mode"
+              className={`h-9 w-9 rounded-full border flex items-center justify-center text-sm transition ${
+                theme === 'dark'
+                  ? 'bg-slate-900 border-slate-700 text-amber-300'
+                  : 'bg-white border-slate-200 text-slate-700'
+              }`}
             >
-              Sign In
+              {theme === 'dark' ? '☀' : '☾'}
             </button>
           </header>
 
-          {/* Hero Section */}
           <section className="mb-8">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold mb-4">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
               Private & Offline-Ready
             </div>
-            <h1 className="text-3xl font-extrabold tracking-tight leading-tight text-slate-950 mb-3">
+            <h1 className="text-3xl font-extrabold tracking-tight leading-tight mb-3">
               Your vehicle papers, ready at every checkpoint.
             </h1>
-            <p className="text-sm text-slate-600 leading-relaxed mb-6">
+            <p className={`text-sm leading-relaxed mb-6 ${theme === 'dark' ? 'text-slate-300' : 'text-slate-600'}`}>
               Store your vehicle licenses, insurance, and permits in one secure vault. Track expiry dates effortlessly and pull up papers even with zero signal.
             </p>
 
@@ -750,60 +890,58 @@ export default function AutoVaultPage() {
               </button>
               <button
                 onClick={() => openAuthModal('signin')}
-                className="flex-1 py-3.5 px-5 rounded-2xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm border border-slate-200 transition"
+                className={`flex-1 py-3.5 px-5 rounded-2xl font-semibold text-sm border transition ${
+                  theme === 'dark'
+                    ? 'bg-slate-900 hover:bg-slate-800 text-white border-slate-700'
+                    : 'bg-white hover:bg-slate-100 text-slate-900 border-slate-200'
+                }`}
               >
                 Sign In
               </button>
             </div>
           </section>
 
-          {/* 3 Compact Feature Cards */}
           <section className="space-y-3 mb-8">
-            <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex items-start gap-3.5">
-              <div className="h-10 w-10 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center text-lg shrink-0">
-                ⚡
+            {[
+              {
+                icon: '⚡',
+                iconClass: 'bg-slate-900 text-emerald-400',
+                title: 'Offline Checkpoint Mode',
+                body: 'Papers you view are cached securely on your phone so you can open them even when there’s no network.',
+              },
+              {
+                icon: '📅',
+                iconClass: 'bg-emerald-50 text-emerald-700',
+                title: 'Smart Expiry Tracking',
+                body: 'See what’s Valid, Expiring soon, or Expired at a glance—and renew documents with automatic old-file cleanup.',
+              },
+              {
+                icon: '🚗',
+                iconClass: 'bg-blue-50 text-blue-700',
+                title: 'Multi-Vehicle Vault',
+                body: 'Keep every car, plate number, and PDF or photo neatly separated inside your own private cloud account.',
+              },
+            ].map((item) => (
+              <div
+                key={item.title}
+                className={`rounded-2xl border p-4 shadow-sm flex items-start gap-3.5 ${
+                  theme === 'dark' ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                }`}
+              >
+                <div className={`h-10 w-10 rounded-xl flex items-center justify-center text-lg shrink-0 ${item.iconClass}`}>
+                  {item.icon}
+                </div>
+                <div>
+                  <h2 className="font-bold text-sm mb-0.5">{item.title}</h2>
+                  <p className={`text-xs leading-relaxed ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>
+                    {item.body}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="font-bold text-sm text-slate-900 mb-0.5">
-                  Offline Checkpoint Mode
-                </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Papers you view are cached securely on your phone so you can open them even when there’s no network.
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex items-start gap-3.5">
-              <div className="h-10 w-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center text-lg shrink-0">
-                📅
-              </div>
-              <div>
-                <h2 className="font-bold text-sm text-slate-900 mb-0.5">
-                  Smart Expiry Tracking
-                </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  See what’s Valid, Expiring soon, or Expired at a glance—and renew documents with automatic old-file cleanup.
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex items-start gap-3.5">
-              <div className="h-10 w-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center text-lg shrink-0">
-                🚗
-              </div>
-              <div>
-                <h2 className="font-bold text-sm text-slate-900 mb-0.5">
-                  Multi-Vehicle Vault
-                </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Keep every car, plate number, and PDF or photo neatly separated inside your own private cloud account.
-                </p>
-              </div>
-            </div>
+            ))}
           </section>
 
-          {/* How It Works Strip */}
-          <section className="rounded-2xl bg-slate-900 text-white p-4 mb-6">
+          <section className="rounded-2xl bg-slate-900 text-white p-4 mb-6 border border-slate-800">
             <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-3">
               How it works
             </p>
@@ -828,7 +966,6 @@ export default function AutoVaultPage() {
           </footer>
         </div>
 
-        {/* Sign In / Sign Up Modal */}
         {authModalOpen && (
           <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
             <div className="w-full max-w-sm bg-white text-slate-900 rounded-2xl shadow-xl border border-slate-200 p-6">
@@ -927,8 +1064,8 @@ export default function AutoVaultPage() {
 
   // Signed-in Dashboard
   return (
-    <div className={`min-h-screen ${checkpointMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
-      <div className="max-w-md mx-auto px-4 py-5 pb-28">
+    <div className={`min-h-screen transition-colors ${isDark ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
+      <div className="max-w-md mx-auto px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-28">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-sm">
@@ -943,21 +1080,33 @@ export default function AutoVaultPage() {
                 fetchDocs();
               }}
               title="Refresh"
-              className="h-9 w-9 rounded-full bg-slate-200/70 text-slate-700 flex items-center justify-center text-sm"
+              className={`h-9 w-9 rounded-full flex items-center justify-center text-sm ${
+                isDark ? 'bg-slate-800 text-slate-200' : 'bg-slate-200/70 text-slate-700'
+              }`}
             >
               ↻
             </button>
             <button
               onClick={() => setCheckpointMode(!checkpointMode)}
-              className="px-3 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold border border-slate-700"
+              className={`px-3 py-2 rounded-full text-xs font-semibold border ${
+                checkpointMode
+                  ? 'bg-emerald-600 text-white border-emerald-500'
+                  : 'bg-slate-900 text-white border-slate-700'
+              }`}
             >
-              {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
+              {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint'}
             </button>
             <button
-              onClick={handleSignOut}
-              className="px-2.5 py-2 rounded-full bg-slate-200/80 text-slate-700 text-xs font-medium"
+              onClick={() => {
+                setProfileError('');
+                setSettingsOpen(true);
+              }}
+              title="Profile & Settings"
+              className={`h-9 w-9 rounded-full flex items-center justify-center text-sm ${
+                isDark ? 'bg-slate-800 text-slate-200' : 'bg-slate-200/80 text-slate-700'
+              }`}
             >
-              Out
+              ⚙
             </button>
           </div>
         </div>
@@ -984,6 +1133,8 @@ export default function AutoVaultPage() {
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border transition ${
                   active
                     ? 'bg-emerald-600 text-white border-emerald-600'
+                    : isDark
+                    ? 'bg-slate-900 text-slate-200 border-slate-700'
                     : 'bg-white text-slate-700 border-slate-200'
                 }`}
               >
@@ -997,20 +1148,24 @@ export default function AutoVaultPage() {
               setVehicleError('');
               setShowAddVehicleModal(true);
             }}
-            className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 text-white disabled:opacity-40"
+            className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 border border-slate-700 text-white disabled:opacity-40"
           >
             + Vehicle
           </button>
         </div>
 
         {activeVehicle ? (
-          <div className="rounded-2xl p-4 mb-4 bg-white text-slate-900 border border-slate-200 shadow-sm flex items-center justify-between">
+          <div
+            className={`rounded-2xl p-4 mb-4 border shadow-sm flex items-center justify-between ${
+              isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
             <div>
               <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
                 {activeVehicle.state_label}
               </p>
               <h2 className="text-2xl font-extrabold tracking-tight">{activeVehicle.plate_number}</h2>
-              <p className="text-xs text-slate-500">
+              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                 {activeVehicle.make} {activeVehicle.model} • {activeVehicle.year}
               </p>
             </div>
@@ -1019,7 +1174,11 @@ export default function AutoVaultPage() {
             </div>
           </div>
         ) : (
-          <div className="rounded-2xl p-5 mb-4 bg-white text-slate-900 border border-dashed border-slate-300 text-center">
+          <div
+            className={`rounded-2xl p-5 mb-4 border border-dashed text-center ${
+              isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-300 text-slate-900'
+            }`}
+          >
             <p className="text-sm font-semibold mb-1">No vehicle added yet</p>
             <p className="text-xs text-slate-500 mb-3">
               Tap <strong>+ Vehicle</strong> above to register your first car.
@@ -1044,13 +1203,13 @@ export default function AutoVaultPage() {
 
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-semibold text-sm">Vehicle Documents</h3>
-          <span className="text-xs text-slate-500">{docs.length} items</span>
+          <span className="text-xs text-slate-400">{docs.length} items</span>
         </div>
 
         {loadingDocs ? (
           <p className="text-sm text-slate-500 py-8 text-center">Syncing documents...</p>
         ) : docs.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+          <div className={`rounded-2xl border border-dashed p-8 text-center text-sm ${isDark ? 'border-slate-700 text-slate-400' : 'border-slate-300 text-slate-500'}`}>
             No documents uploaded for this vehicle yet. Tap below to add one.
           </div>
         ) : (
@@ -1060,13 +1219,15 @@ export default function AutoVaultPage() {
               return (
                 <div
                   key={doc.id}
-                  className="rounded-2xl bg-white text-slate-900 border border-slate-200 p-4 shadow-sm"
+                  className={`rounded-2xl border p-4 shadow-sm ${
+                    isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
                 >
                   <div className="flex items-start justify-between mb-2">
                     <div>
                       <h4 className="font-bold text-sm">{doc.title}</h4>
-                      <p className="text-xs text-slate-500">{doc.issuer}</p>
-                      <p className="text-xs text-slate-600 mt-1">
+                      <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{doc.issuer}</p>
+                      <p className={`text-xs mt-1 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
                         Expires: {doc.expiry_date} ({status.days}d left)
                       </p>
                     </div>
@@ -1079,7 +1240,9 @@ export default function AutoVaultPage() {
                     <button
                       onClick={() => handleViewPaper(doc)}
                       disabled={!doc.file_url}
-                      className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-xs font-semibold text-slate-800"
+                      className={`flex-1 py-2 rounded-xl disabled:opacity-40 text-xs font-semibold ${
+                        isDark ? 'bg-slate-800 hover:bg-slate-700 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      }`}
                     >
                       {doc.file_url ? 'View Paper' : 'No File'}
                     </button>
@@ -1106,17 +1269,187 @@ export default function AutoVaultPage() {
         )}
       </div>
 
-      <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent">
+      <div
+        className={`fixed bottom-0 left-0 right-0 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-gradient-to-t ${
+          isDark ? 'from-slate-950 via-slate-950 to-transparent' : 'from-slate-50 via-slate-50 to-transparent'
+        }`}
+      >
         <div className="max-w-md mx-auto">
           <button
             disabled={!selectedVehicleId || !isOnline}
             onClick={openAddModal}
-            className="w-full py-3.5 rounded-2xl bg-slate-900 disabled:opacity-40 text-white font-semibold text-sm shadow-lg"
+            className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold text-sm shadow-lg"
           >
             {isOnline ? '+ Add Vehicle Document' : 'Offline — Add Disabled'}
           </button>
         </div>
       </div>
+
+      {/* Profile & Settings Modal */}
+      {settingsOpen && (
+        <div className="fixed inset-0 bg-black/60 flex items-end sm:items-center justify-center p-4 z-50">
+          <div
+            className={`w-full max-w-md rounded-3xl p-5 shadow-xl max-h-[88vh] overflow-y-auto ${
+              theme === 'dark' ? 'bg-slate-900 text-white border border-slate-800' : 'bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-base">Profile & Settings</h3>
+              <button
+                onClick={() => setSettingsOpen(false)}
+                className="text-slate-400 hover:text-slate-600 text-xl leading-none px-1"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProfile} className="space-y-4">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2">
+                  Contact Info (for reminders)
+                </p>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Full Name</label>
+                    <input
+                      type="text"
+                      value={profile.full_name}
+                      onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
+                      placeholder="Your name"
+                      className={`w-full rounded-xl border px-3 py-2.5 text-sm ${
+                        theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Phone Number</label>
+                    <input
+                      type="tel"
+                      value={profile.phone_number}
+                      onChange={(e) => setProfile({ ...profile, phone_number: e.target.value })}
+                      placeholder="e.g. +234 801 234 5678"
+                      className={`w-full rounded-xl border px-3 py-2.5 text-sm ${
+                        theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Email</label>
+                    <input
+                      type="email"
+                      readOnly
+                      value={user.email ?? ''}
+                      className={`w-full rounded-xl border px-3 py-2.5 text-sm opacity-70 ${
+                        theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'
+                      }`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className={`border-t pt-4 ${theme === 'dark' ? 'border-slate-800' : 'border-slate-200'}`}>
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2">
+                  Reminder Preferences
+                </p>
+                <div className="space-y-2.5">
+                  <label className="flex items-center justify-between text-xs font-medium">
+                    <span>Email expiry reminders</span>
+                    <input
+                      type="checkbox"
+                      checked={profile.email_reminders}
+                      onChange={(e) => setProfile({ ...profile, email_reminders: e.target.checked })}
+                      className="h-4 w-4 accent-emerald-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-xs font-medium">
+                    <span>SMS / WhatsApp reminders</span>
+                    <input
+                      type="checkbox"
+                      checked={profile.sms_reminders}
+                      onChange={(e) => setProfile({ ...profile, sms_reminders: e.target.checked })}
+                      className="h-4 w-4 accent-emerald-600"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-xs font-medium">Remind me before expiry</span>
+                    <select
+                      value={profile.reminder_days}
+                      onChange={(e) => setProfile({ ...profile, reminder_days: Number(e.target.value) })}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs ${
+                        theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    >
+                      <option value={7}>7 days</option>
+                      <option value={14}>14 days</option>
+                      <option value={30}>30 days</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {profileError && <p className="text-xs text-red-500 font-medium">{profileError}</p>}
+
+              <button
+                type="submit"
+                disabled={savingProfile || !isOnline}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm"
+              >
+                {savingProfile ? 'Saving...' : 'Save Profile & Reminders'}
+              </button>
+            </form>
+
+            <div className={`border-t mt-5 pt-4 space-y-3 ${theme === 'dark' ? 'border-slate-800' : 'border-slate-200'}`}>
+              <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                General Settings
+              </p>
+
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium">Appearance</span>
+                <div className={`inline-flex rounded-xl p-1 ${theme === 'dark' ? 'bg-slate-800' : 'bg-slate-100'}`}>
+                  <button
+                    type="button"
+                    onClick={() => toggleTheme('light')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                      theme === 'light' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-400'
+                    }`}
+                  >
+                    Light
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleTheme('dark')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                      theme === 'dark' ? 'bg-slate-950 text-white shadow-sm' : 'text-slate-500'
+                    }`}
+                  >
+                    Dark
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleClearCache}
+                className={`w-full py-2.5 rounded-xl text-xs font-semibold border ${
+                  theme === 'dark'
+                    ? 'bg-slate-800 border-slate-700 text-slate-200'
+                    : 'bg-slate-100 border-slate-200 text-slate-700'
+                }`}
+              >
+                Clear Offline Paper Cache
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showAddVehicleModal && (
         <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center p-4 z-50">
