@@ -27,46 +27,6 @@ interface VehicleDoc {
   created_at?: string;
 }
 
-const PREVIEW_VEHICLES: Vehicle[] = [
-  {
-    id: 'preview-1',
-    user_id: 'preview',
-    plate_number: 'KJA-482-GX',
-    make: 'Toyota',
-    model: 'Corolla',
-    year: 2016,
-    state_label: 'Lagos • Preview',
-  },
-  {
-    id: 'preview-2',
-    user_id: 'preview',
-    plate_number: 'KUJ-681-HK',
-    make: 'Honda',
-    model: 'Civic',
-    year: 2018,
-    state_label: 'Abuja • Preview',
-  },
-];
-
-const PREVIEW_DOCS: VehicleDoc[] = [
-  {
-    id: 'preview-doc-1',
-    vehicle_id: 'preview-1',
-    title: 'Vehicle License',
-    issuer: 'VIS Lagos',
-    expiry_date: '2027-06-30',
-    file_url: '',
-  },
-  {
-    id: 'preview-doc-2',
-    vehicle_id: 'preview-1',
-    title: 'Proof of Ownership',
-    issuer: 'FRSC',
-    expiry_date: '2027-11-15',
-    file_url: '',
-  },
-];
-
 const DB_NAME = 'autovault-offline-db';
 const STORE_NAME = 'papers';
 
@@ -165,15 +125,11 @@ export default function AutoVaultPage() {
     setTimeout(() => setToast(''), 3500);
   };
 
-  const requireAuth = (action?: () => void) => {
-    if (user) {
-      action?.();
-      return true;
-    }
+  const openAuthModal = (mode: 'signin' | 'signup') => {
+    setAuthMode(mode);
     setAuthError('');
-    setAuthMessage('Sign in to access your vehicles, papers, and cloud vault.');
+    setAuthMessage('');
     setAuthModalOpen(true);
-    return false;
   };
 
   useEffect(() => {
@@ -337,10 +293,7 @@ export default function AutoVaultPage() {
     }
   }, [user, selectedVehicleId]);
 
-  const displayedVehicles = user ? vehicles : PREVIEW_VEHICLES;
-  const displayedDocs = user ? docs : PREVIEW_DOCS;
-  const activeVehicle =
-    displayedVehicles.find((v) => v.id === selectedVehicleId) ?? displayedVehicles[0] ?? null;
+  const activeVehicle = vehicles.find((v) => v.id === selectedVehicleId) ?? null;
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -379,7 +332,7 @@ export default function AutoVaultPage() {
 
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!requireAuth()) return;
+    if (!user) return;
     if (!navigator.onLine) {
       setVehicleError('Reconnect to add a new vehicle.');
       return;
@@ -398,7 +351,7 @@ export default function AutoVaultPage() {
       const { data: created, error } = await supabase
         .from('vehicles')
         .insert({
-          user_id: user!.id,
+          user_id: user.id,
           plate_number: plateNumber.trim().toUpperCase(),
           make: make.trim(),
           model: model.trim(),
@@ -412,7 +365,7 @@ export default function AutoVaultPage() {
 
       const updatedVehicles = [...vehicles, created];
       setVehicles(updatedVehicles);
-      localStorage.setItem(vehiclesCacheKey(user!.id), JSON.stringify(updatedVehicles));
+      localStorage.setItem(vehiclesCacheKey(user.id), JSON.stringify(updatedVehicles));
       setSelectedVehicleId(created.id);
       setShowAddVehicleModal(false);
       setPlateNumber('');
@@ -448,7 +401,6 @@ export default function AutoVaultPage() {
   };
 
   const openAddModal = () => {
-    if (!requireAuth()) return;
     setEditingDoc(null);
     setNewTitle('');
     setNewIssuer('');
@@ -459,7 +411,6 @@ export default function AutoVaultPage() {
   };
 
   const openEditModal = (doc: VehicleDoc) => {
-    if (!requireAuth()) return;
     setEditingDoc(doc);
     setNewTitle(doc.title);
     setNewIssuer(doc.issuer === 'Unspecified' ? '' : doc.issuer);
@@ -470,7 +421,7 @@ export default function AutoVaultPage() {
   };
 
   const handleViewPaper = async (doc: VehicleDoc) => {
-    if (!requireAuth()) return;
+    if (!user) return;
     if (viewerObjectUrl) {
       URL.revokeObjectURL(viewerObjectUrl);
       setViewerObjectUrl('');
@@ -482,7 +433,7 @@ export default function AutoVaultPage() {
     setViewerLoading(true);
     setViewerOpen(true);
 
-    const cacheKey = `paper:${user!.id}:${doc.id}`;
+    const cacheKey = `paper:${user.id}:${doc.id}`;
     const cached = await getCachedPaper(cacheKey);
 
     try {
@@ -549,8 +500,7 @@ export default function AutoVaultPage() {
 
   const handleSaveDoc = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!requireAuth()) return;
-    if (!selectedVehicleId) {
+    if (!user || !selectedVehicleId) {
       setFormError('Select or add a vehicle first.');
       return;
     }
@@ -582,7 +532,7 @@ export default function AutoVaultPage() {
 
         if (selectedFile) {
           const cleanName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-          updatedPath = `${user!.id}/${selectedVehicleId}/${Date.now()}-${cleanName}`;
+          updatedPath = `${user.id}/${selectedVehicleId}/${Date.now()}-${cleanName}`;
           updatedFileName = selectedFile.name;
           updatedFileType = selectedFile.type;
 
@@ -592,7 +542,7 @@ export default function AutoVaultPage() {
 
           if (uploadError) throw uploadError;
           await saveCachedPaper(
-            `paper:${user!.id}:${editingDoc.id}`,
+            `paper:${user.id}:${editingDoc.id}`,
             selectedFile,
             selectedFile.type || 'application/octet-stream'
           );
@@ -622,7 +572,7 @@ export default function AutoVaultPage() {
           .map((d) => (d.id === updated.id ? updated : d))
           .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
         setDocs(nextDocs);
-        localStorage.setItem(docsCacheKey(user!.id, selectedVehicleId), JSON.stringify(nextDocs));
+        localStorage.setItem(docsCacheKey(user.id, selectedVehicleId), JSON.stringify(nextDocs));
 
         setShowAddModal(false);
         setEditingDoc(null);
@@ -640,7 +590,7 @@ export default function AutoVaultPage() {
 
       if (selectedFile) {
         const cleanName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        storedPath = `${user!.id}/${selectedVehicleId}/${Date.now()}-${cleanName}`;
+        storedPath = `${user.id}/${selectedVehicleId}/${Date.now()}-${cleanName}`;
         fileName = selectedFile.name;
         fileType = selectedFile.type;
 
@@ -654,7 +604,7 @@ export default function AutoVaultPage() {
       const { data: created, error: insertError } = await supabase
         .from('documents')
         .insert({
-          user_id: user!.id,
+          user_id: user.id,
           vehicle_id: selectedVehicleId,
           title: newTitle.trim(),
           issuer: newIssuer.trim() || 'Unspecified',
@@ -670,7 +620,7 @@ export default function AutoVaultPage() {
 
       if (selectedFile) {
         await saveCachedPaper(
-          `paper:${user!.id}:${created.id}`,
+          `paper:${user.id}:${created.id}`,
           selectedFile,
           selectedFile.type || 'application/octet-stream'
         );
@@ -680,7 +630,7 @@ export default function AutoVaultPage() {
         a.expiry_date.localeCompare(b.expiry_date)
       );
       setDocs(nextDocs);
-      localStorage.setItem(docsCacheKey(user!.id, selectedVehicleId), JSON.stringify(nextDocs));
+      localStorage.setItem(docsCacheKey(user.id, selectedVehicleId), JSON.stringify(nextDocs));
 
       setShowAddModal(false);
       setNewTitle('');
@@ -700,7 +650,6 @@ export default function AutoVaultPage() {
   };
 
   const handleDeleteDoc = async (doc: VehicleDoc) => {
-    if (!requireAuth()) return;
     if (!navigator.onLine) {
       showToast('Reconnect to delete documents.');
       return;
@@ -746,18 +695,237 @@ export default function AutoVaultPage() {
     return { label: 'Valid', days: diffDays, color: 'bg-emerald-100 text-emerald-700' };
   };
 
-  const validCount = displayedDocs.filter((d) => getStatus(d.expiry_date).label === 'Valid').length;
-  const expiringCount = displayedDocs.filter((d) => getStatus(d.expiry_date).label === 'Expiring').length;
-  const expiredCount = displayedDocs.filter((d) => getStatus(d.expiry_date).label === 'Expired').length;
+  const validCount = docs.filter((d) => getStatus(d.expiry_date).label === 'Valid').length;
+  const expiringCount = docs.filter((d) => getStatus(d.expiry_date).label === 'Expiring').length;
+  const expiredCount = docs.filter((d) => getStatus(d.expiry_date).label === 'Expired').length;
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600">
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600 text-sm">
         Loading AutoVault...
       </div>
     );
   }
 
+  // Signed-out Minimalist Landing Page (Option 1)
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900">
+        <div className="max-w-md mx-auto px-5 py-6 flex flex-col min-h-screen">
+          {/* Top Bar */}
+          <header className="flex items-center justify-between mb-10">
+            <div className="flex items-center gap-2.5">
+              <div className="h-9 w-9 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center font-bold text-base shadow-sm">
+                ✓
+              </div>
+              <span className="font-bold text-lg tracking-tight">AutoVault</span>
+            </div>
+            <button
+              onClick={() => openAuthModal('signin')}
+              className="px-4 py-2 rounded-full bg-white border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-100 transition"
+            >
+              Sign In
+            </button>
+          </header>
+
+          {/* Hero Section */}
+          <section className="mb-8">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold mb-4">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+              Private & Offline-Ready
+            </div>
+            <h1 className="text-3xl font-extrabold tracking-tight leading-tight text-slate-950 mb-3">
+              Your vehicle papers, ready at every checkpoint.
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed mb-6">
+              Store your vehicle licenses, insurance, and permits in one secure vault. Track expiry dates effortlessly and pull up papers even with zero signal.
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                onClick={() => openAuthModal('signup')}
+                className="flex-1 py-3.5 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm transition"
+              >
+                Get Started
+              </button>
+              <button
+                onClick={() => openAuthModal('signin')}
+                className="flex-1 py-3.5 px-5 rounded-2xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm border border-slate-200 transition"
+              >
+                Sign In
+              </button>
+            </div>
+          </section>
+
+          {/* 3 Compact Feature Cards */}
+          <section className="space-y-3 mb-8">
+            <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex items-start gap-3.5">
+              <div className="h-10 w-10 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center text-lg shrink-0">
+                ⚡
+              </div>
+              <div>
+                <h2 className="font-bold text-sm text-slate-900 mb-0.5">
+                  Offline Checkpoint Mode
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Papers you view are cached securely on your phone so you can open them even when there’s no network.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex items-start gap-3.5">
+              <div className="h-10 w-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center text-lg shrink-0">
+                📅
+              </div>
+              <div>
+                <h2 className="font-bold text-sm text-slate-900 mb-0.5">
+                  Smart Expiry Tracking
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  See what’s Valid, Expiring soon, or Expired at a glance—and renew documents with automatic old-file cleanup.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white border border-slate-200 p-4 shadow-sm flex items-start gap-3.5">
+              <div className="h-10 w-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center text-lg shrink-0">
+                🚗
+              </div>
+              <div>
+                <h2 className="font-bold text-sm text-slate-900 mb-0.5">
+                  Multi-Vehicle Vault
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Keep every car, plate number, and PDF or photo neatly separated inside your own private cloud account.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* How It Works Strip */}
+          <section className="rounded-2xl bg-slate-900 text-white p-4 mb-6">
+            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-3">
+              How it works
+            </p>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div>
+                <div className="text-emerald-400 font-bold text-sm mb-0.5">1. Upload</div>
+                <p className="text-[11px] text-slate-300">Add papers once</p>
+              </div>
+              <div className="border-x border-slate-800 px-1">
+                <div className="text-emerald-400 font-bold text-sm mb-0.5">2. Cache</div>
+                <p className="text-[11px] text-slate-300">Saved on device</p>
+              </div>
+              <div>
+                <div className="text-emerald-400 font-bold text-sm mb-0.5">3. Flash</div>
+                <p className="text-[11px] text-slate-300">Ready offline</p>
+              </div>
+            </div>
+          </section>
+
+          <footer className="mt-auto text-center text-[11px] text-slate-400 pb-2">
+            AutoVault • Private Vehicle Compliance
+          </footer>
+        </div>
+
+        {/* Sign In / Sign Up Modal */}
+        {authModalOpen && (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+            <div className="w-full max-w-sm bg-white text-slate-900 rounded-2xl shadow-xl border border-slate-200 p-6">
+              <div className="flex items-center justify-between mb-5">
+                <div className="flex items-center gap-2">
+                  <div className="h-9 w-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+                    ✓
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      {authMode === 'signin' ? 'Sign in to AutoVault' : 'Create your account'}
+                    </h2>
+                    <p className="text-xs text-slate-500">Private Vehicle Paper Vault</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setAuthModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-700 text-xl leading-none px-1"
+                >
+                  ×
+                </button>
+              </div>
+
+              {authMessage && (
+                <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 mb-4">
+                  {authMessage}
+                </p>
+              )}
+
+              <form onSubmit={handleAuthSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                {authError && <p className="text-xs text-red-600 font-medium">{authError}</p>}
+
+                <button
+                  type="submit"
+                  disabled={submittingAuth}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-2.5 rounded-xl text-sm transition"
+                >
+                  {submittingAuth
+                    ? 'Please wait...'
+                    : authMode === 'signin'
+                    ? 'Sign In'
+                    : 'Create Account'}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode(authMode === 'signin' ? 'signup' : 'signin');
+                  setAuthError('');
+                  setAuthMessage('');
+                }}
+                className="w-full mt-4 text-xs text-slate-600 hover:text-slate-900"
+              >
+                {authMode === 'signin'
+                  ? "Don't have an account? Sign up"
+                  : 'Already have an account? Sign in'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {toast && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg z-50">
+            {toast}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Signed-in Dashboard
   return (
     <div className={`min-h-screen ${checkpointMode ? 'bg-slate-950 text-white' : 'bg-slate-50 text-slate-900'}`}>
       <div className="max-w-md mx-auto px-4 py-5 pb-28">
@@ -769,55 +937,32 @@ export default function AutoVaultPage() {
             <span className="font-bold text-lg">AutoVault</span>
           </div>
           <div className="flex items-center gap-2">
-            {user ? (
-              <>
-                <button
-                  onClick={() => {
-                    fetchVehicles();
-                    fetchDocs();
-                  }}
-                  title="Refresh"
-                  className="h-9 w-9 rounded-full bg-slate-200/70 text-slate-700 flex items-center justify-center text-sm"
-                >
-                  ↻
-                </button>
-                <button
-                  onClick={() => setCheckpointMode(!checkpointMode)}
-                  className="px-3 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold border border-slate-700"
-                >
-                  {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
-                </button>
-                <button
-                  onClick={handleSignOut}
-                  className="px-2.5 py-2 rounded-full bg-slate-200/80 text-slate-700 text-xs font-medium"
-                >
-                  Out
-                </button>
-              </>
-            ) : (
-              <button
-                onClick={() => requireAuth()}
-                className="px-3.5 py-2 rounded-full bg-emerald-600 text-white text-xs font-semibold"
-              >
-                Sign In
-              </button>
-            )}
+            <button
+              onClick={() => {
+                fetchVehicles();
+                fetchDocs();
+              }}
+              title="Refresh"
+              className="h-9 w-9 rounded-full bg-slate-200/70 text-slate-700 flex items-center justify-center text-sm"
+            >
+              ↻
+            </button>
+            <button
+              onClick={() => setCheckpointMode(!checkpointMode)}
+              className="px-3 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold border border-slate-700"
+            >
+              {checkpointMode ? 'Exit Checkpoint' : 'Checkpoint Mode'}
+            </button>
+            <button
+              onClick={handleSignOut}
+              className="px-2.5 py-2 rounded-full bg-slate-200/80 text-slate-700 text-xs font-medium"
+            >
+              Out
+            </button>
           </div>
         </div>
 
-        {!user && (
-          <div className="mb-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-xs font-medium flex items-center justify-between">
-            <span>Preview mode — tap any vehicle or action to sign in</span>
-            <button
-              onClick={() => requireAuth()}
-              className="underline font-semibold ml-2 shrink-0"
-            >
-              Login
-            </button>
-          </div>
-        )}
-
-        {user && (!isOnline || usingCache) && (
+        {(!isOnline || usingCache) && (
           <div className="mb-3 rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 py-2 text-xs font-medium flex items-center justify-between">
             <span>
               {!isOnline
@@ -830,16 +975,12 @@ export default function AutoVaultPage() {
 
         {/* Vehicle Switcher */}
         <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-3">
-          {displayedVehicles.map((v) => {
-            const active = v.id === activeVehicle?.id;
+          {vehicles.map((v) => {
+            const active = v.id === selectedVehicleId;
             return (
               <button
                 key={v.id}
-                onClick={() =>
-                  requireAuth(() => {
-                    setSelectedVehicleId(v.id);
-                  })
-                }
+                onClick={() => setSelectedVehicleId(v.id)}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border transition ${
                   active
                     ? 'bg-emerald-600 text-white border-emerald-600'
@@ -851,13 +992,11 @@ export default function AutoVaultPage() {
             );
           })}
           <button
-            disabled={Boolean(user && !isOnline)}
-            onClick={() =>
-              requireAuth(() => {
-                setVehicleError('');
-                setShowAddVehicleModal(true);
-              })
-            }
+            disabled={!isOnline}
+            onClick={() => {
+              setVehicleError('');
+              setShowAddVehicleModal(true);
+            }}
             className="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-slate-900 text-white disabled:opacity-40"
           >
             + Vehicle
@@ -865,11 +1004,7 @@ export default function AutoVaultPage() {
         </div>
 
         {activeVehicle ? (
-          <button
-            type="button"
-            onClick={() => requireAuth()}
-            className="w-full text-left rounded-2xl p-4 mb-4 bg-white text-slate-900 border border-slate-200 shadow-sm flex items-center justify-between"
-          >
+          <div className="rounded-2xl p-4 mb-4 bg-white text-slate-900 border border-slate-200 shadow-sm flex items-center justify-between">
             <div>
               <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
                 {activeVehicle.state_label}
@@ -882,7 +1017,7 @@ export default function AutoVaultPage() {
             <div className="h-11 w-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl">
               🚗
             </div>
-          </button>
+          </div>
         ) : (
           <div className="rounded-2xl p-5 mb-4 bg-white text-slate-900 border border-dashed border-slate-300 text-center">
             <p className="text-sm font-semibold mb-1">No vehicle added yet</p>
@@ -909,18 +1044,18 @@ export default function AutoVaultPage() {
 
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-semibold text-sm">Vehicle Documents</h3>
-          <span className="text-xs text-slate-500">{displayedDocs.length} items</span>
+          <span className="text-xs text-slate-500">{docs.length} items</span>
         </div>
 
         {loadingDocs ? (
           <p className="text-sm text-slate-500 py-8 text-center">Syncing documents...</p>
-        ) : displayedDocs.length === 0 ? (
+        ) : docs.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
             No documents uploaded for this vehicle yet. Tap below to add one.
           </div>
         ) : (
           <div className="space-y-3">
-            {displayedDocs.map((doc) => {
+            {docs.map((doc) => {
               const status = getStatus(doc.expiry_date);
               return (
                 <div
@@ -943,20 +1078,20 @@ export default function AutoVaultPage() {
                   <div className="flex items-center gap-2 mt-3">
                     <button
                       onClick={() => handleViewPaper(doc)}
-                      disabled={Boolean(user && !doc.file_url)}
+                      disabled={!doc.file_url}
                       className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-xs font-semibold text-slate-800"
                     >
-                      {user ? (doc.file_url ? 'View Paper' : 'No File') : 'Sign in to View'}
+                      {doc.file_url ? 'View Paper' : 'No File'}
                     </button>
                     <button
-                      disabled={Boolean(user && !isOnline)}
+                      disabled={!isOnline}
                       onClick={() => openEditModal(doc)}
                       className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-700 text-xs font-semibold"
                     >
                       Edit / Renew
                     </button>
                     <button
-                      disabled={Boolean(user && !isOnline)}
+                      disabled={!isOnline}
                       onClick={() => handleDeleteDoc(doc)}
                       className="h-9 w-9 rounded-xl bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-600 flex items-center justify-center text-sm"
                       title="Delete"
@@ -974,106 +1109,14 @@ export default function AutoVaultPage() {
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent">
         <div className="max-w-md mx-auto">
           <button
-            disabled={Boolean(user && (!selectedVehicleId || !isOnline))}
+            disabled={!selectedVehicleId || !isOnline}
             onClick={openAddModal}
             className="w-full py-3.5 rounded-2xl bg-slate-900 disabled:opacity-40 text-white font-semibold text-sm shadow-lg"
           >
-            {!user
-              ? 'Sign In to Manage Vault'
-              : isOnline
-              ? '+ Add Vehicle Document'
-              : 'Offline — Add Disabled'}
+            {isOnline ? '+ Add Vehicle Document' : 'Offline — Add Disabled'}
           </button>
         </div>
       </div>
-
-      {/* Sign In / Sign Up Modal */}
-      {authModalOpen && !user && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
-          <div className="w-full max-w-sm bg-white text-slate-900 rounded-2xl shadow-xl border border-slate-200 p-6">
-            <div className="flex items-center justify-between mb-5">
-              <div className="flex items-center gap-2">
-                <div className="h-9 w-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
-                  ✓
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    {authMode === 'signin' ? 'Sign in to AutoVault' : 'Create your account'}
-                  </h2>
-                  <p className="text-xs text-slate-500">Private Vehicle Paper Vault</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setAuthModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 text-xl leading-none px-1"
-              >
-                ×
-              </button>
-            </div>
-
-            {authMessage && (
-              <p className="text-xs text-slate-600 bg-slate-100 rounded-xl px-3 py-2 mb-4">
-                {authMessage}
-              </p>
-            )}
-
-            <form onSubmit={handleAuthSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 6 characters"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-
-              {authError && <p className="text-xs text-red-600 font-medium">{authError}</p>}
-
-              <button
-                type="submit"
-                disabled={submittingAuth}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-2.5 rounded-xl text-sm transition"
-              >
-                {submittingAuth
-                  ? 'Please wait...'
-                  : authMode === 'signin'
-                  ? 'Sign In'
-                  : 'Create Account'}
-              </button>
-            </form>
-
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode(authMode === 'signin' ? 'signup' : 'signin');
-                setAuthError('');
-                setAuthMessage('');
-              }}
-              className="w-full mt-4 text-xs text-slate-600 hover:text-slate-900"
-            >
-              {authMode === 'signin'
-                ? "Don't have an account? Sign up"
-                : 'Already have an account? Sign in'}
-            </button>
-          </div>
-        </div>
-      )}
 
       {showAddVehicleModal && (
         <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center p-4 z-50">
