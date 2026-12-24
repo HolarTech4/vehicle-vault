@@ -125,6 +125,7 @@ export default function AutoVaultPage() {
 
   const [isOnline, setIsOnline] = useState(true);
   const [usingCache, setUsingCache] = useState(false);
+  const [todayMs, setTodayMs] = useState<number | null>(null);
 
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
@@ -176,6 +177,10 @@ export default function AutoVaultPage() {
   };
 
   useEffect(() => {
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    setTodayMs(now.getTime());
+
     setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -727,12 +732,17 @@ export default function AutoVaultPage() {
   };
 
   const getStatus = (expiryDate: string) => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const exp = new Date(expiryDate);
-    const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    if (diffDays < 0) return { label: 'Expired', days: diffDays, color: 'bg-red-100 text-red-700' };
-    if (diffDays <= 30) return { label: 'Expiring', days: diffDays, color: 'bg-amber-100 text-amber-700' };
+    const baseMs = todayMs ?? 0;
+    const exp = new Date(`${expiryDate}T00:00:00`);
+    const expMs = Number.isNaN(exp.getTime()) ? baseMs : exp.getTime();
+    const diffDays =
+      todayMs === null ? 0 : Math.ceil((expMs - baseMs) / (1000 * 60 * 60 * 24));
+    if (todayMs !== null && diffDays < 0) {
+      return { label: 'Expired', days: diffDays, color: 'bg-red-100 text-red-700' };
+    }
+    if (todayMs !== null && diffDays <= 30) {
+      return { label: 'Expiring', days: diffDays, color: 'bg-amber-100 text-amber-700' };
+    }
     return { label: 'Valid', days: diffDays, color: 'bg-emerald-100 text-emerald-700' };
   };
 
